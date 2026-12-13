@@ -6,21 +6,25 @@ import Clipboard from '@react-native-clipboard/clipboard'
 import Snackbar from 'react-native-snackbar'
 import { router } from 'expo-router'
 import { useMobileWallet } from '@wallet-ui/react-native-web3js'
+import { useCluster } from '@/components/cluster/cluster-provider'
 import { CoinGeckoAttribution } from '@/components/coingecko-attribution'
 import { fetchFxRates, FiatCode, FxResponse } from '@/lib/sokopay-api'
 import {
   buildSokoPayQrUri,
   checkSeekerOnchainPerks,
+  DEMO_MERCHANT_VAULT,
+  DEVNET_USDC_MINT,
   MAINNET_USDC_MINT,
   SeekerOnchainStatus,
 } from '@/lib/solana-pay'
+import { toBase58Str, toPubkey } from '@/lib/pubkey'
 import { ellipsify } from '@/utils/ellipsify'
 
 const QUICK_AMOUNTS = [250, 1000, 2500, 5000, 10000]
-const FALLBACK_MERCHANT = '11111111111111111111111111111111'
 
 export default function MerchantPosScreen() {
   const { account, connection } = useMobileWallet()
+  const { selectedCluster } = useCluster()
   const [fiat, setFiat] = useState<FiatCode>('KES')
   const [amountStr, setAmountStr] = useState('2500')
   const [merchantName, setMerchantName] = useState('Nairobi Soko Till')
@@ -28,21 +32,37 @@ export default function MerchantPosScreen() {
   const [fx, setFx] = useState<FxResponse | null>(null)
   const [seekerPerks, setSeekerPerks] = useState<SeekerOnchainStatus | null>(null)
 
+  const walletBase58 = toBase58Str(account?.address)
+  const isDevnet = selectedCluster.id.includes('devnet')
+
   useEffect(() => {
+    let active = true
     void fetchFxRates(fiat)
-      .then(setFx)
+      .then((res) => {
+        if (active) setFx(res)
+      })
       .catch(() => null)
+    return () => {
+      active = false
+    }
   }, [fiat])
 
   useEffect(() => {
-    if (!account?.address) {
-      setSeekerPerks(null)
+    let active = true
+    if (!walletBase58) {
       return
     }
-    void checkSeekerOnchainPerks(connection, account.address)
-      .then(setSeekerPerks)
+    void checkSeekerOnchainPerks(connection, toPubkey(walletBase58))
+      .then((res) => {
+        if (active) setSeekerPerks(res)
+      })
       .catch(() => null)
-  }, [account?.address, connection])
+    return () => {
+      active = false
+    }
+  }, [walletBase58, connection])
+
+  const effectivePerks = walletBase58 ? seekerPerks : null
 
   const amountNum = useMemo(() => {
     const n = Number(amountStr.replace(/,/g, '').trim())
@@ -59,20 +79,20 @@ export default function MerchantPosScreen() {
     return usdcAmount > 0 ? usdcAmount / solUsd : 0
   }, [usdcAmount, fx?.solUsd])
 
-  const recipientAddr = account?.address?.toBase58() || FALLBACK_MERCHANT
+  const recipientAddr = walletBase58 || DEMO_MERCHANT_VAULT
 
   const qrUri = useMemo(
     () =>
       buildSokoPayQrUri({
         recipient: recipientAddr,
-        amountSol: Math.max(0.0001, solAmount),
+        amountUsdc: Math.max(0.01, Number(usdcAmount.toFixed(2))),
         amountFiat: amountNum || 2500,
         fiatCode: fiat,
         label: merchantName,
         note,
-        tokenMint: MAINNET_USDC_MINT,
+        splToken: isDevnet ? DEVNET_USDC_MINT : MAINNET_USDC_MINT,
       }),
-    [recipientAddr, solAmount, amountNum, fiat, merchantName, note],
+    [recipientAddr, usdcAmount, amountNum, fiat, merchantName, note, isDevnet],
   )
 
   return (
@@ -80,7 +100,8 @@ export default function MerchantPosScreen() {
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>Merchant Till POS</Text>
         <Text style={styles.sub}>
-          Price in local fiat ({fiat}). Customers scan with any Solana token after a safety check and settle on-chain.
+          Price in local fiat ({fiat}). Customers scan your spec-compliant Solana Pay USDC QR and pay with the lowest-
+          slippage asset in their wallet.
         </Text>
 
         {/* Seeker Bonus Verification Strip */}
@@ -90,21 +111,21 @@ export default function MerchantPosScreen() {
             <View
               style={[
                 styles.perkBadge,
-                (seekerPerks?.hasSkr || seekerPerks?.hasSeekerGenesisToken) && styles.perkBadgeActive,
+                (effectivePerks?.hasSkr || effectivePerks?.hasSeekerGenesisToken) && styles.perkBadgeActive,
               ]}
             >
               <Text style={styles.perkBadgeText}>
-                {seekerPerks?.hasSeekerGenesisToken
+                {effectivePerks?.hasSeekerGenesisToken
                   ? 'SGT VERIFIED • 0% FEE'
-                  : seekerPerks?.hasSkr
-                    ? `$SKR HOLDER (${seekerPerks.skrBalance.toFixed(1)})`
+                  : effectivePerks?.hasSkr
+                    ? `$SKR HOLDER (${effectivePerks.skrBalance.toFixed(1)})`
                     : 'STANDARD TIER'}
               </Text>
             </View>
           </View>
           <Text style={styles.seekerSub}>
-            Detects on-chain $SKR balance & Seeker Genesis Token (Token-2022 group) on connected wallet:{' '}
-            {account ? ellipsify(account.address.toBase58(), 4) : 'connect wallet to verify'}.
+            Verifies on-chain $SKR balance &amp; Seeker Genesis Token (Token-2022 group) on connected wallet:{' '}
+            {walletBase58 ? ellipsify(walletBase58, 4) : 'connect wallet to verify'}.
           </Text>
         </View>
 
@@ -158,8 +179,7 @@ export default function MerchantPosScreen() {
               ≈ ${usdcAmount.toFixed(2)} USDC • {solAmount.toFixed(5)} SOL
             </Text>
             <Text style={styles.rateSub}>
-              1 USD = {fx?.fiatPerUsd?.toFixed(2) ?? '...'} {fiat} • 1 SOL = $
-              {fx?.solUsd ? fx.solUsd.toFixed(2) : '...'}
+              1 USD = {fx?.fiatPerUsd?.toFixed(2) ?? '...'} {fiat} • 1 SOL = ${fx?.solUsd ? fx.solUsd.toFixed(2) : '...'}
             </Text>
           </View>
         </View>
@@ -170,9 +190,9 @@ export default function MerchantPosScreen() {
             {merchantName || 'SokoPay Till'} — {fiat} {amountNum.toLocaleString()}
           </Text>
           <View style={styles.qrWrap}>
-            <QRCode value={qrUri} size={210} backgroundColor="#FFFFFF" color="#080615" />
+            <QRCode value={qrUri} size={210} bgColor="#FFFFFF" fgColor="#080615" />
           </View>
-          <Text style={styles.qrAddr}>Till Wallet: {ellipsify(recipientAddr, 6)}</Text>
+          <Text style={styles.qrAddr}>Till Vault: {ellipsify(recipientAddr, 6)}</Text>
 
           <View style={styles.qrActions}>
             <Pressable
@@ -188,7 +208,7 @@ export default function MerchantPosScreen() {
               style={styles.testPayBtn}
               onPress={() => router.push({ pathname: '/(tabs)/scan', params: { payload: qrUri } })}
             >
-              <Text style={styles.testPayBtnText}>Test Pay Flow →</Text>
+              <Text style={styles.testPayBtnText}>Test Checkout →</Text>
             </Pressable>
           </View>
         </View>
@@ -263,12 +283,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     fontSize: 12.5,
   },
-  rateStrip: {
-    backgroundColor: '#0B1324',
-    borderRadius: 10,
-    padding: 10,
-    gap: 2,
-  },
+  rateStrip: { backgroundColor: '#0B1324', borderRadius: 10, padding: 10, gap: 2 },
   rateText: { color: '#10B981', fontSize: 15, fontWeight: '900' },
   rateSub: { color: '#94A3B8', fontSize: 11.5 },
   qrCard: {
@@ -281,11 +296,7 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   qrHeader: { color: '#FFFFFF', fontSize: 16, fontWeight: '900' },
-  qrWrap: {
-    backgroundColor: '#FFFFFF',
-    padding: 14,
-    borderRadius: 14,
-  },
+  qrWrap: { backgroundColor: '#FFFFFF', padding: 14, borderRadius: 14 },
   qrAddr: { color: '#94A3B8', fontSize: 12 },
   qrActions: { flexDirection: 'row', gap: 10, width: '100%' },
   copyBtn: {

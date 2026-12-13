@@ -1,0 +1,10 @@
+name = "sokopay-coingecko-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[vars]
+COINGECKO_PRO_BASE = "https://pro-api.coingecko.com/api/v3"
+COINGECKO_PUBLIC_BASE = "https://api.coingecko.com/api/v3"
+GECKOTERMINAL_PUBLIC_BASE = "https://api.geckoterminal.com/api/v2"
+DEFAULT_FIAT = "kes"
+# NEVER put COINGECKO_PRO_API_KEY here. Set via: npx wrangler secret put COINGECKO_PRO_API_KEY

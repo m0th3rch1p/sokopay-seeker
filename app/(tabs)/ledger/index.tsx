@@ -13,7 +13,7 @@ export default function LedgerAndDiscoverScreen() {
   const [tab, setTab] = useState<'receipts' | 'market'>('receipts')
   const [receipts, setReceipts] = useState<SokoReceipt[]>([])
   const [discover, setDiscover] = useState<DiscoverResponse | null>(null)
-  const [loadingMarket, setLoadingMarket] = useState(false)
+  const [loadingMarket, setLoadingMarket] = useState(true)
 
   const reloadReceipts = useCallback(async () => {
     const rows = await listReceipts()
@@ -27,11 +27,18 @@ export default function LedgerAndDiscoverScreen() {
   )
 
   useEffect(() => {
-    setLoadingMarket(true)
+    let active = true
     void fetchDiscoverTokens('KES')
-      .then(setDiscover)
+      .then((res) => {
+        if (active) setDiscover(res)
+      })
       .catch(() => null)
-      .finally(() => setLoadingMarket(false))
+      .finally(() => {
+        if (active) setLoadingMarket(false)
+      })
+    return () => {
+      active = false
+    }
   }, [])
 
   const stats = summarizeReceipts(receipts)
@@ -39,12 +46,11 @@ export default function LedgerAndDiscoverScreen() {
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll}>
-        <Text style={styles.title}>Offline Ledger & Market</Text>
+        <Text style={styles.title}>Offline Ledger &amp; Market</Text>
         <Text style={styles.sub}>
           On-device verifiable receipts (persisted offline) + live CoinGecko Solana liquidity pools in KES.
         </Text>
 
-        {/* Summary Strip */}
         <View style={styles.summaryRow}>
           <View style={styles.sumBox}>
             <Text style={styles.sumLabel}>Settled (KES)</Text>
@@ -56,7 +62,6 @@ export default function LedgerAndDiscoverScreen() {
           </View>
         </View>
 
-        {/* Segment Switch */}
         <View style={styles.segRow}>
           <Pressable
             style={[styles.segBtn, tab === 'receipts' && styles.segActive]}
@@ -81,8 +86,8 @@ export default function LedgerAndDiscoverScreen() {
             <View style={styles.emptyCard}>
               <Text style={styles.emptyTitle}>No On-Chain Receipts Yet</Text>
               <Text style={styles.emptySub}>
-                Scan a token or tap &quot;Demo KES 2,500 QR&quot; in the Scan &amp; Pay tab and sign via Mobile Wallet
-                Adapter to record your first verifiable Solana Memo receipt.
+                Scan a token or tap &quot;Demo KES 2,500 Merchant QR&quot; in the Scan &amp; Pay tab and sign via Mobile
+                Wallet Adapter to record your first verifiable Solana Memo receipt.
               </Text>
               <Pressable style={styles.ctaBtn} onPress={() => router.push('/(tabs)/scan')}>
                 <Text style={styles.ctaText}>Open Scan &amp; Pay →</Text>
@@ -200,7 +205,14 @@ const styles = StyleSheet.create({
   itemTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
   itemTitle: { color: '#FFFFFF', fontSize: 14.5, fontWeight: '800', flex: 1 },
   priceKes: { color: '#10B981', fontSize: 13.5, fontWeight: '800' },
-  verdictPill: { fontSize: 11, fontWeight: '900', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, overflow: 'hidden' },
+  verdictPill: {
+    fontSize: 11,
+    fontWeight: '900',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    overflow: 'hidden',
+  },
   pillSafe: { backgroundColor: '#064E3B', color: '#6EE7B7' },
   pillCaution: { backgroundColor: '#451A03', color: '#FCD34D' },
   pillDanger: { backgroundColor: '#4C0519', color: '#FDA4AF' },

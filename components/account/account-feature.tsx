@@ -8,10 +8,10 @@ import { AccountUiBalance } from '@/components/account/account-ui-balance'
 import { AccountUiTokenAccounts } from '@/components/account/account-ui-token-accounts'
 import { CoinGeckoAttribution } from '@/components/coingecko-attribution'
 import { fetchWalletOverview, WalletOverviewResponse } from '@/lib/sokopay-api'
+import { toBase58Str, toPubkey } from '@/lib/pubkey'
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useGetBalanceInvalidate } from '@/components/account/use-get-balance'
-import { PublicKey } from '@solana/web3.js'
 import { useGetTokenAccountsInvalidate } from '@/components/account/use-get-token-accounts'
 import { WalletUiButtonConnect } from '@/components/solana/wallet-ui-button-connect'
 
@@ -19,63 +19,81 @@ export function AccountFeature() {
   const { account } = useMobileWallet()
   const [refreshing, setRefreshing] = useState(false)
   const [overview, setOverview] = useState<WalletOverviewResponse | null>(null)
-  const invalidateBalance = useGetBalanceInvalidate({ address: account?.address as PublicKey })
-  const invalidateTokenAccounts = useGetTokenAccountsInvalidate({ address: account?.address as PublicKey })
 
-  const loadOverview = useCallback(async () => {
-    if (!account?.address) {
-      setOverview(null)
-      return
-    }
-    try {
-      const res = await fetchWalletOverview(account.address.toBase58(), 'KES')
-      setOverview(res)
-    } catch {
-      setOverview(null)
-    }
-  }, [account?.address])
+  const walletBase58 = toBase58Str(account?.address)
+  const walletPubkey = useMemo(() => (walletBase58 ? toPubkey(walletBase58) : undefined), [walletBase58])
+
+  const invalidateBalance = useGetBalanceInvalidate({ address: walletPubkey as never })
+  const invalidateTokenAccounts = useGetTokenAccountsInvalidate({ address: walletPubkey as never })
 
   useEffect(() => {
-    void loadOverview()
-  }, [loadOverview])
+    let active = true
+    if (!walletBase58) return
+    void fetchWalletOverview(walletBase58, 'KES')
+      .then((res) => {
+        if (active) setOverview(res)
+      })
+      .catch(() => {
+        if (active) setOverview(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [walletBase58])
+
+  const effectiveOverview = walletBase58 ? overview : null
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true)
-    await Promise.all([invalidateBalance(), invalidateTokenAccounts(), loadOverview()])
-    setRefreshing(false)
-  }, [invalidateBalance, invalidateTokenAccounts, loadOverview])
+    try {
+      const tasks: Promise<unknown>[] = [invalidateBalance(), invalidateTokenAccounts()]
+      if (walletBase58) {
+        tasks.push(
+          fetchWalletOverview(walletBase58, 'KES')
+            .then(setOverview)
+            .catch(() => setOverview(null)),
+        )
+      }
+      await Promise.all(tasks)
+    } finally {
+      setRefreshing(false)
+    }
+  }, [invalidateBalance, invalidateTokenAccounts, walletBase58])
 
   return (
     <AppPage>
-      {account ? (
+      {walletPubkey ? (
         <ScrollView
           contentContainerStyle={{ paddingBottom: 32 }}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} />}
         >
           <AppView style={{ alignItems: 'center', gap: 4 }}>
-            <AccountUiBalance address={account.address} />
-            <AppText style={{ opacity: 0.7 }}>{ellipsify(account.address.toString(), 8)}</AppText>
+            <AccountUiBalance address={walletPubkey} />
+            <AppText style={{ opacity: 0.7 }}>{ellipsify(walletBase58, 8)}</AppText>
           </AppView>
           <AppView style={{ marginTop: 16, alignItems: 'center' }}>
             <AccountUiButtons />
           </AppView>
 
-          {overview ? (
+          {effectiveOverview ? (
             <View style={styles.cgCard}>
               <Text style={styles.cgTitle}>CoinGecko Wallet Portfolio (KES / USD)</Text>
               <Text style={styles.cgTotal}>
-                KES {overview.totalFiat.toLocaleString()} (${overview.totalUsd.toFixed(2)} USD)
+                KES {effectiveOverview.totalFiat.toLocaleString()} (${effectiveOverview.totalUsd.toFixed(2)} USD)
               </Text>
               <Text style={styles.cgMeta}>
-                Indexed SPL Balances: {overview.holdingsCount} • $SKR Balance:{' '}
-                {overview.seekerPerks.hasSkr ? overview.seekerPerks.skrBalance.toFixed(2) : '0'}
+                Indexed SPL Balances: {effectiveOverview.holdingsCount} • $SKR Balance:{' '}
+                {effectiveOverview.seekerPerks.hasSkr ? effectiveOverview.seekerPerks.skrBalance.toFixed(2) : '0'}
               </Text>
-              <CoinGeckoAttribution mode={overview.mode} endpointsCount={overview.endpointsUsed.length} />
+              <CoinGeckoAttribution
+                mode={effectiveOverview.mode}
+                endpointsCount={effectiveOverview.endpointsUsed.length}
+              />
             </View>
           ) : null}
 
           <AppView style={{ marginTop: 16, alignItems: 'center' }}>
-            <AccountUiTokenAccounts address={account.address} />
+            <AccountUiTokenAccounts address={walletPubkey} />
           </AppView>
         </ScrollView>
       ) : (

@@ -1,10 +1,11 @@
 import { PortalHost } from '@rn-primitives/portal'
 import { useFonts } from 'expo-font'
-import { Stack } from 'expo-router'
+import * as Linking from 'expo-linking'
+import { router, Stack } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import 'react-native-reanimated'
 import { AppProviders } from '@/components/app-providers'
-import { useCallback } from 'react'
+import { useCallback, useEffect } from 'react'
 import * as SplashScreen from 'expo-splash-screen'
 import { View } from 'react-native'
 import { useTrackLocations } from '@/hooks/use-track-locations'
@@ -14,8 +15,6 @@ import { useAuth } from '@/components/auth/auth-provider'
 SplashScreen.preventAutoHideAsync()
 
 export default function RootLayout() {
-  // Use this hook to track the locations for analytics or debugging.
-  // Delete if you don't need it.
   useTrackLocations((pathname, params) => {
     console.log(`Track ${pathname}`, { params })
   })
@@ -24,20 +23,12 @@ export default function RootLayout() {
   })
 
   const onLayoutRootView = useCallback(async () => {
-    console.log('onLayoutRootView')
     if (loaded) {
-      console.log('loaded')
-      // This tells the splash screen to hide immediately! If we call this after
-      // `setAppIsReady`, then we may see a blank screen while the app is
-      // loading its initial state and rendering its first pixels. So instead,
-      // we hide the splash screen once we know the root view has already
-      // performed layout.
       await SplashScreen.hideAsync()
     }
   }, [loaded])
 
   if (!loaded) {
-    // Async font loading only occurs in development.
     return null
   }
 
@@ -54,7 +45,37 @@ export default function RootLayout() {
 }
 
 function RootNavigator() {
-  const { isAuthenticated } = useAuth()
+  const { isAuthenticated, enterGuestMode } = useAuth()
+
+  // Handle Android Share-Sheet (ACTION_SEND -> sokopay://scan?payload=...) & solana: deep links
+  useEffect(() => {
+    const handleIncomingUrl = (rawUrl: string | null) => {
+      if (!rawUrl) return
+      const low = rawUrl.toLowerCase()
+      if (low.startsWith('solana:') || low.startsWith('sokopay://scan')) {
+        if (!isAuthenticated) {
+          enterGuestMode()
+        }
+        let payload = rawUrl
+        if (low.startsWith('sokopay://scan')) {
+          try {
+            const parsed = new URL(rawUrl)
+            payload = parsed.searchParams.get('payload') || rawUrl
+          } catch {
+            payload = rawUrl
+          }
+        }
+        setTimeout(() => {
+          router.replace({ pathname: '/(tabs)/scan', params: { payload } })
+        }, 60)
+      }
+    }
+
+    void Linking.getInitialURL().then(handleIncomingUrl)
+    const sub = Linking.addEventListener('url', (event) => handleIncomingUrl(event.url))
+    return () => sub.remove()
+  }, [enterGuestMode, isAuthenticated])
+
   return (
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Protected guard={isAuthenticated}>

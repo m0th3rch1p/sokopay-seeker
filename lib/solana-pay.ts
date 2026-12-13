@@ -7,46 +7,71 @@ import {
   TransactionMessage,
   VersionedTransaction,
 } from '@solana/web3.js'
-import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from '@solana/spl-token'
+import {
+  createAssociatedTokenAccountIdempotentInstruction,
+  createTransferCheckedInstruction,
+  getAssociatedTokenAddressSync,
+  TOKEN_2022_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+} from '@solana/spl-token'
 
 export const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr')
 export const SKR_TOKEN_MINT = 'SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3'
 export const SEEKER_GENESIS_GROUP = 'GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te'
 export const MAINNET_USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+export const DEVNET_USDC_MINT = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU'
+/** Valid on-curve Ed25519 demo merchant vault (never uses System Program 1111...1111) */
+export const DEMO_MERCHANT_VAULT = '6n75Y54KmcNPwKfBs2qBdVLZcRr7vc7i4vNKvVUYweqZ'
 
 export interface ParsedSokoQr {
   kind: 'solana_pay' | 'token_mint' | 'invalid'
   recipient?: string
   mint?: string
+  amount?: number
+  amountUsdc?: number
   amountSol?: number
   amountFiat?: number
   fiatCode?: string
   label?: string
   memo?: string
+  extractedFromShare?: boolean
   raw: string
 }
 
 const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
+const EMBEDDED_SOLANA_URI_RE = /solana:[1-9A-HJ-NP-Za-km-z]{32,44}(?:\?[^\s"'<>]*)?/i
+const KNOWN_TOKEN_URL_RE =
+  /(?:dexscreener\.com\/solana|pump\.fun\/(?:coin\/)?|solscan\.io\/token|birdeye\.so\/token|jup\.ag\/tokens)\/([1-9A-HJ-NP-Za-km-z]{32,44})/i
+const STANDALONE_CA_RE = /\b([1-9A-HJ-NP-Za-km-z]{32,44})\b/
 
+/**
+ * Builds a spec-compliant Solana Pay URI:
+ * - When `splToken` is specified (e.g. USDC), `amount` is denominated in that SPL token (`spl-token=...`).
+ * - When `splToken` is omitted, `amount` is denominated in native SOL.
+ * - Includes SokoPay fiat metadata (`fiat`, `fiatAmount`, `memo`) for KES/NGN/UGX merchant UX.
+ */
 export function buildSokoPayQrUri(params: {
   recipient: string
-  amountSol: number
+  amountUsdc?: number
+  amountSol?: number
   amountFiat: number
   fiatCode: string
   label?: string
   note?: string
-  tokenMint?: string
+  splToken?: string
 }): string {
   const qs = new URLSearchParams()
-  qs.set('amount', params.amountSol.toFixed(6))
+  if (params.splToken && params.amountUsdc !== undefined && params.amountUsdc > 0) {
+    qs.set('amount', params.amountUsdc.toFixed(6))
+    qs.set('spl-token', params.splToken)
+  } else if (params.amountSol !== undefined && params.amountSol > 0) {
+    qs.set('amount', params.amountSol.toFixed(6))
+  }
   qs.set('label', params.label?.trim() || 'SokoPay Merchant')
   const cleanNote = (params.note || 'POS').replace(/[|&?]/g, '').slice(0, 32)
   qs.set('memo', `SOKOPAY|${params.fiatCode.toUpperCase()}:${params.amountFiat}|${cleanNote}`)
   qs.set('fiat', params.fiatCode.toUpperCase())
   qs.set('fiatAmount', String(params.amountFiat))
-  if (params.tokenMint) {
-    qs.set('token', params.tokenMint)
-  }
   return `solana:${params.recipient}?${qs.toString()}`
 }
 
@@ -54,22 +79,37 @@ export function parseScannedPayload(rawInput: string): ParsedSokoQr {
   const raw = rawInput.trim()
   if (!raw) return { kind: 'invalid', raw }
 
-  // 1. Solana Pay URI (solana:<recipient>?amount=...&memo=...)
-  if (raw.toLowerCase().startsWith('solana:')) {
-    const withoutScheme = raw.slice('solana:'.length)
+  // 0. Unwrap sokopay://scan?payload=... deep links
+  if (raw.toLowerCase().startsWith('sokopay://')) {
+    try {
+      const u = new URL(raw)
+      const inner = u.searchParams.get('payload') || u.searchParams.get('mint') || ''
+      if (inner) {
+        const res = parseScannedPayload(decodeURIComponent(inner))
+        return { ...res, extractedFromShare: true }
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 1. Direct or embedded Solana Pay URI (e.g. shared from WhatsApp/X/Telegram)
+  const solanaUriMatch = raw.match(EMBEDDED_SOLANA_URI_RE)
+  if (solanaUriMatch) {
+    const uri = solanaUriMatch[0]
+    const withoutScheme = uri.slice('solana:'.length)
     const [addrPart, queryPart = ''] = withoutScheme.split('?')
     const recipient = addrPart.trim()
     if (!BASE58_RE.test(recipient)) {
       return { kind: 'invalid', raw }
     }
     const qs = new URLSearchParams(queryPart)
-    const amountSol = Number(qs.get('amount') || '')
+    const rawAmount = Number(qs.get('amount') || '')
     const fiatAmount = Number(qs.get('fiatAmount') || '')
     const memo = qs.get('memo') || undefined
     let parsedFiat = qs.get('fiat') || undefined
     let parsedFiatAmt = Number.isFinite(fiatAmount) && fiatAmount > 0 ? fiatAmount : undefined
 
-    // Parse SOKOPAY|KES:2500|... memo if explicit query params omitted
     if (!parsedFiatAmt && memo) {
       const m = memo.match(/([A-Z]{3}):(\d+(?:\.\d+)?)/)
       if (m) {
@@ -78,27 +118,56 @@ export function parseScannedPayload(rawInput: string): ParsedSokoQr {
       }
     }
 
-    const tokenParam = qs.get('token') || qs.get('spl-token') || undefined
+    const splTokenParam = qs.get('spl-token') || qs.get('token') || undefined
+    const validSplToken = splTokenParam && BASE58_RE.test(splTokenParam) ? splTokenParam : undefined
+    const validAmt = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : undefined
 
     return {
       kind: 'solana_pay',
       recipient,
-      mint: tokenParam && BASE58_RE.test(tokenParam) ? tokenParam : MAINNET_USDC_MINT,
-      amountSol: Number.isFinite(amountSol) && amountSol > 0 ? amountSol : undefined,
+      mint: validSplToken || MAINNET_USDC_MINT,
+      amount: validAmt,
+      amountUsdc: validSplToken ? validAmt : undefined,
+      amountSol: !validSplToken ? validAmt : undefined,
       amountFiat: parsedFiatAmt,
       fiatCode: parsedFiat || 'KES',
       label: qs.get('label') || 'SokoPay Merchant',
       memo,
+      extractedFromShare: uri.length < raw.length,
       raw,
     }
   }
 
-  // 2. Plain Solana token mint or wallet address (Scan before you buy/pay)
+  // 2. Plain Solana token mint address (Scan before you buy)
   if (BASE58_RE.test(raw)) {
     return {
       kind: 'token_mint',
       mint: raw,
       raw,
+    }
+  }
+
+  // 3. Shared URL from DexScreener, Pump.fun, Solscan, Birdeye, or Jupiter
+  const urlMatch = raw.match(KNOWN_TOKEN_URL_RE)
+  if (urlMatch && BASE58_RE.test(urlMatch[1])) {
+    return {
+      kind: 'token_mint',
+      mint: urlMatch[1],
+      extractedFromShare: true,
+      raw,
+    }
+  }
+
+  // 4. Shared chat message from WhatsApp/Telegram/X containing a Solana CA
+  if (!raw.toLowerCase().startsWith('http://') && !raw.toLowerCase().startsWith('https://')) {
+    const caMatch = raw.match(STANDALONE_CA_RE)
+    if (caMatch && BASE58_RE.test(caMatch[1])) {
+      return {
+        kind: 'token_mint',
+        mint: caMatch[1],
+        extractedFromShare: true,
+        raw,
+      }
     }
   }
 
@@ -111,6 +180,116 @@ export function createMemoInstruction(memoText: string, signer: PublicKey): Tran
     keys: [{ pubkey: signer, isSigner: true, isWritable: false }],
     data: Buffer.from(memoText, 'utf8'),
   })
+}
+
+/**
+ * Ensures a fresh Devnet wallet (e.g. Solana Mobile Fake Wallet with 0 SOL) has gas before signing.
+ */
+export async function ensureDevnetGas(
+  connection: Connection,
+  payer: PublicKey,
+  isDevnet: boolean,
+): Promise<{ ok: boolean; lamports: number; airdropped: boolean; faucetRateLimited: boolean }> {
+  const lamports = await connection.getBalance(payer, 'confirmed')
+  if (!isDevnet || lamports >= 10_000_000) {
+    return { ok: true, lamports, airdropped: false, faucetRateLimited: false }
+  }
+  try {
+    const sig = await connection.requestAirdrop(payer, Math.round(0.5 * LAMPORTS_PER_SOL))
+    const latest = await connection.getLatestBlockhash('confirmed')
+    await connection.confirmTransaction({ signature: sig, ...latest }, 'confirmed')
+    const after = await connection.getBalance(payer, 'confirmed')
+    return { ok: after >= 5_000_000, lamports: after, airdropped: true, faucetRateLimited: false }
+  } catch {
+    return { ok: false, lamports, airdropped: false, faucetRateLimited: true }
+  }
+}
+
+/**
+ * Checks the connected wallet's SPL token balance (e.g., Mainnet USDC or Devnet USDC) directly on RPC.
+ */
+export async function getSplTokenBalance(
+  connection: Connection,
+  owner: PublicKey,
+  mintAddress: string,
+): Promise<{ uiAmount: number; decimals: number; tokenProgram: PublicKey }> {
+  try {
+    const mint = new PublicKey(mintAddress)
+    const mintInfo = await connection.getAccountInfo(mint)
+    const tokenProgram =
+      mintInfo && mintInfo.owner.equals(TOKEN_2022_PROGRAM_ID) ? TOKEN_2022_PROGRAM_ID : TOKEN_PROGRAM_ID
+    const ata = getAssociatedTokenAddressSync(mint, owner, false, tokenProgram)
+    const bal = await connection.getTokenAccountBalance(ata)
+    return {
+      uiAmount: Number(bal.value.uiAmount || 0),
+      decimals: bal.value.decimals,
+      tokenProgram,
+    }
+  } catch {
+    return { uiAmount: 0, decimals: 6, tokenProgram: TOKEN_PROGRAM_ID }
+  }
+}
+
+/**
+ * Builds a REAL SPL Token / Token-2022 `createTransferCheckedInstruction` settlement transaction
+ * with idempotent recipient ATA creation + verifiable Solana Memo v2 receipt.
+ */
+export async function buildSokoPaySplTransferTransaction(params: {
+  connection: Connection
+  payer: PublicKey
+  recipient: PublicKey
+  mint: PublicKey
+  amountUi: number
+  decimals: number
+  tokenProgram?: PublicKey
+  memoText: string
+}): Promise<{
+  transaction: VersionedTransaction
+  latestBlockhash: { blockhash: string; lastValidBlockHeight: number }
+  minContextSlot: number
+}> {
+  const tokenProgram = params.tokenProgram || TOKEN_PROGRAM_ID
+  const {
+    context: { slot: minContextSlot },
+    value: latestBlockhash,
+  } = await params.connection.getLatestBlockhashAndContext()
+
+  const sourceAta = getAssociatedTokenAddressSync(params.mint, params.payer, false, tokenProgram)
+  const destAta = getAssociatedTokenAddressSync(params.mint, params.recipient, true, tokenProgram)
+  const rawUnits = BigInt(Math.max(1, Math.round(params.amountUi * 10 ** params.decimals)))
+
+  const instructions: TransactionInstruction[] = [
+    createAssociatedTokenAccountIdempotentInstruction(
+      params.payer,
+      destAta,
+      params.recipient,
+      params.mint,
+      tokenProgram,
+    ),
+    createTransferCheckedInstruction(
+      sourceAta,
+      params.mint,
+      destAta,
+      params.payer,
+      rawUnits,
+      params.decimals,
+      [],
+      tokenProgram,
+    ),
+    createMemoInstruction(params.memoText.slice(0, 180), params.payer),
+  ]
+
+  const message = new TransactionMessage({
+    payerKey: params.payer,
+    recentBlockhash: latestBlockhash.blockhash,
+    instructions,
+  }).compileToLegacyMessage()
+
+  return {
+    transaction: new VersionedTransaction(message),
+    latestBlockhash,
+    minContextSlot,
+  }
 }
 
 export async function buildSokoPayTransaction(params: {
@@ -190,6 +369,11 @@ export interface SeekerOnchainStatus {
   checkedAt: string
 }
 
+interface ParsedMintExtension {
+  extension?: string
+  state?: { group?: string }
+}
+
 /**
  * Checks on-chain RPC for Solana Mobile Seeker bonus credentials:
  * 1) $SKR SPL token balance (SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3)
@@ -215,7 +399,6 @@ export async function checkSeekerOnchainPerks(
       }
     }
 
-    // Check Token-2022 accounts for Seeker Genesis Token group membership
     const nonZeroMints: PublicKey[] = []
     for (const acc of t22Accounts.value) {
       const info = acc.account.data.parsed?.info
@@ -232,7 +415,7 @@ export async function checkSeekerOnchainPerks(
     if (nonZeroMints.length > 0) {
       const mintInfos = await connection.getMultipleParsedAccounts(nonZeroMints.slice(0, 10))
       for (const mi of mintInfos.value) {
-        const parsed = (mi?.data as { parsed?: { info?: { extensions?: Array<{ extension?: string; state?: { group?: string } }> } } })?.parsed
+        const parsed = (mi?.data as { parsed?: { info?: { extensions?: ParsedMintExtension[] } } })?.parsed
         const exts = parsed?.info?.extensions || []
         for (const ext of exts) {
           if (ext?.extension === 'tokenGroupMember' && ext?.state?.group === SEEKER_GENESIS_GROUP) {

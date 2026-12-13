@@ -1,0 +1,36 @@
+# Solana dApp Store CLI publishing configuration (https://docs.solanamobile.com/dapp-publishing/overview)
+publisher:
+  name: Njagi Muriithi (SokoPay)
+  website: https://github.com/bretmuriithi/sokopay-seeker
+  email: njagibret@gmail.com
+app:
+  name: SokoPay
+  android_package: com.sokopay.seeker
+  urls:
+    license_url: https://github.com/bretmuriithi/sokopay-seeker/blob/main/LICENSE
+    copyright_url: https://github.com/bretmuriithi/sokopay-seeker
+    privacy_policy_url: https://github.com/bretmuriithi/sokopay-seeker/blob/main/README.md
+    website: https://github.com/bretmuriithi/sokopay-seeker
+  media:
+    - purpose: icon
+      uri: ../assets/images/icon.png
+release:
+  catalog:
+    en-US:
+      name: SokoPay — Seeker POS & Token Shield
+      short_description: M-Pesa-style KES merchant POS, CoinGecko wallet payment router, and Android Share-Sheet token safety shield.
+      long_description: |
+        SokoPay brings local-fiat (KES, NGN, UGX, TZS, USD) merchant QR checkout and pre-buy token safety auditing to Solana Seeker.
+        Powered by a zero-key Cloudflare CoinGecko Analyst proxy, direct Solana RPC Token-2022 extension inspection,
+        Android system Share-Sheet integration (share any CA or solana: URI from X, Telegram, or WhatsApp), Mobile Wallet Adapter
+        SPL USDC & Solana Memo settlement, offline receipt ledger, and on-chain $SKR / Seeker Genesis Token merchant perks.
+      new_in_version: Initial release for CoinGecko Long Tail Solana Mobile Hackathon.
+  files:
+    - purpose: install
+      uri: ../android/app/build/outputs/apk/release/app-release.apk
+solana_mobile_dapp_publisher_portal:
+  testing_instructions: |
+    1. Install Solana Mobile Fake Wallet (Devnet) alongside SokoPay APK.
+    2. Tap Connect Solana Wallet (MWA) or Explore Live Shield first.
+    3. On Merchant Till POS, generate a KES 2,500 Solana Pay QR and tap Test Checkout -> see CoinGecko Wallet Best-Token Payment Router and settle via MWA (auto-airdrops Devnet SOL if Fake Wallet has 0 SOL).
+    4. Share any Solana token CA or DexScreener link from Android Chrome/WhatsApp/X -> select "Check & Pay with SokoPay" to trigger the 9-check Safety Shield & on-chain Memo stamp.

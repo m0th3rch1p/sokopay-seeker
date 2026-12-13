@@ -1,6 +1,5 @@
 import { createContext, type PropsWithChildren, use, useMemo, useState } from 'react'
-import { SignInOutput, useMobileWallet } from '@wallet-ui/react-native-web3js'
-import { AppConfig } from '@/constants/app-config'
+import { useMobileWallet } from '@wallet-ui/react-native-web3js'
 import { useMutation } from '@tanstack/react-query'
 
 export interface AuthState {
@@ -8,7 +7,7 @@ export interface AuthState {
   isWalletConnected: boolean
   isGuestMode: boolean
   isLoading: boolean
-  signIn: () => Promise<SignInOutput>
+  signIn: () => Promise<unknown>
   enterGuestMode: () => void
   signOut: () => Promise<void>
 }
@@ -23,20 +22,21 @@ export function useAuth() {
   return value
 }
 
-function useSignInMutation() {
-  const { signIn } = useMobileWallet()
+/**
+ * Uses MWA standard connect() so wallets without SIWS sign_in_result (including Fake Wallet
+ * and older Seed Vault firmware) connect reliably without throwing "Sign in result not retrieved."
+ */
+function useConnectMutation() {
+  const { connect } = useMobileWallet()
 
   return useMutation({
-    mutationFn: async () =>
-      await signIn({
-        uri: AppConfig.uri,
-      }),
+    mutationFn: async () => await connect(),
   })
 }
 
 export function AuthProvider({ children }: PropsWithChildren) {
   const { accounts, disconnect } = useMobileWallet()
-  const signInMutation = useSignInMutation()
+  const connectMutation = useConnectMutation()
   const [isGuestMode, setIsGuestMode] = useState(false)
 
   const isWalletConnected = (accounts?.length ?? 0) > 0
@@ -44,7 +44,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const value: AuthState = useMemo(
     () => ({
       signIn: async () => {
-        const res = await signInMutation.mutateAsync()
+        const res = await connectMutation.mutateAsync()
         setIsGuestMode(false)
         return res
       },
@@ -58,9 +58,9 @@ export function AuthProvider({ children }: PropsWithChildren) {
       isWalletConnected,
       isGuestMode,
       isAuthenticated: isWalletConnected || isGuestMode,
-      isLoading: signInMutation.isPending,
+      isLoading: connectMutation.isPending,
     }),
-    [disconnect, isGuestMode, isWalletConnected, signInMutation],
+    [disconnect, isGuestMode, isWalletConnected, connectMutation],
   )
 
   return <Context value={value}>{children}</Context>

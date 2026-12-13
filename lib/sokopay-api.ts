@@ -48,9 +48,16 @@ export interface TokenAuditResponse {
   volume24hUsd: number | null
   gtScore: number | null
   top10HolderPct: number | null
+  poolVaultsExcludedCount?: number
   oldestPoolAgeHours: number | null
   sellPressureRatio: number | null
+  ohlcvVolatility24hPct?: number | null
+  ohlcvMaxHourlyDropPct?: number | null
   topPoolDex: string | null
+  isToken2022?: boolean
+  isRwaXStock?: boolean
+  scaledUiAmountMultiplier?: number | null
+  transferFeeBps?: number | null
   paymentQuote: {
     amountFiat: number
     amountUsd: number
@@ -58,6 +65,36 @@ export interface TokenAuditResponse {
     estimatedSlippagePct: number | null
   } | null
   checks: SafetyCheckItem[]
+  mode: 'analyst_live' | 'demo_fallback'
+  endpointsUsed: string[]
+  attribution: AttributionMeta
+  timestamp: string
+}
+
+export interface PaymentRouteCandidate {
+  mint: string
+  symbol: string
+  name: string
+  balance: number
+  valueUsd: number
+  valueFiat: number
+  requiredTokenAmount: number | null
+  canCoverBill: boolean
+  estimatedSlippagePct: number | null
+  settlementKind: 'DIRECT_USDC' | 'DIRECT_STABLE' | 'INSTANT_SOL' | 'SWAP_TO_USDC' | 'BLOCKED_ILLIQUID'
+  recommended: boolean
+  reason: string
+}
+
+export interface WalletRouteResponse {
+  wallet: string
+  fiat: string
+  fiatPerUsd: number
+  amountFiat: number
+  amountUsd: number
+  recommendedMint: string | null
+  routes: PaymentRouteCandidate[]
+  holdingsInspected: number
   mode: 'analyst_live' | 'demo_fallback'
   endpointsUsed: string[]
   attribution: AttributionMeta
@@ -85,6 +122,18 @@ export interface DiscoverResponse {
   timestamp: string
 }
 
+export interface WalletOverviewHolding {
+  mint: string
+  symbol: string
+  name: string
+  balance: number
+  priceUsd: number | null
+  valueUsd: number | null
+  valueFiat: number | null
+  reserveUsd?: number | null
+  isSkr: boolean
+}
+
 export interface WalletOverviewResponse {
   address: string
   fiat: string
@@ -92,16 +141,7 @@ export interface WalletOverviewResponse {
   totalUsd: number
   totalFiat: number
   holdingsCount: number
-  holdings: Array<{
-    mint: string
-    symbol: string
-    name: string
-    balance: number
-    priceUsd: number | null
-    valueUsd: number | null
-    valueFiat: number | null
-    isSkr: boolean
-  }>
+  holdings: WalletOverviewHolding[]
   pnl: Record<string, unknown> | null
   seekerPerks: {
     hasSkr: boolean
@@ -115,12 +155,18 @@ export interface WalletOverviewResponse {
   timestamp: string
 }
 
-export const PRESET_SOLANA_TOKENS: Array<{ label: string; symbol: string; mint: string }> = [
-  { label: 'USDC', symbol: 'USDC', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' },
-  { label: 'SOL', symbol: 'SOL', mint: 'So11111111111111111111111111111111111111112' },
+export interface PresetTokenItem {
+  label: string
+  symbol: string
+  mint: string
+}
+
+export const PRESET_SOLANA_TOKENS: PresetTokenItem[] = [
   { label: 'JUP', symbol: 'JUP', mint: 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN' },
   { label: 'BONK', symbol: 'BONK', mint: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263' },
   { label: '$SKR', symbol: 'SKR', mint: 'SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3' },
+  { label: 'NVDAx', symbol: 'NVDAx', mint: 'Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh' },
+  { label: 'USDC', symbol: 'USDC', mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' },
 ]
 
 async function getJson<T>(path: string): Promise<T> {
@@ -149,6 +195,19 @@ export function fetchTokenAudit(params: {
     qs.set('amountFiat', String(params.amountFiat))
   }
   return getJson<TokenAuditResponse>(`/v1/token/${encodeURIComponent(params.mint.trim())}/audit?${qs.toString()}`)
+}
+
+export function fetchWalletPaymentRoutes(params: {
+  wallet: string
+  fiat?: FiatCode
+  amountFiat: number
+}): Promise<WalletRouteResponse> {
+  const qs = new URLSearchParams()
+  qs.set('fiat', (params.fiat || 'KES').toLowerCase())
+  qs.set('amountFiat', String(params.amountFiat))
+  return getJson<WalletRouteResponse>(
+    `/v1/wallet/${encodeURIComponent(params.wallet.trim())}/route-payment?${qs.toString()}`,
+  )
 }
 
 export function fetchDiscoverTokens(fiat: FiatCode = 'KES'): Promise<DiscoverResponse> {
