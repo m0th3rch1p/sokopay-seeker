@@ -9,7 +9,8 @@ import {
   solscanTxUrl,
 } from './solana-pay.ts'
 
-test('builds and round-trip parses a spec-compliant Solana Pay USDC + KES merchant QR URI', () => {
+test('builds and round-trip parses a spec-compliant Solana Pay USDC + KES + reference merchant QR URI', () => {
+  const refKey = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU'
   const uri = buildSokoPayQrUri({
     recipient: DEMO_MERCHANT_VAULT,
     amountUsdc: 19.21,
@@ -18,19 +19,31 @@ test('builds and round-trip parses a spec-compliant Solana Pay USDC + KES mercha
     label: 'Nairobi Java POS',
     note: 'Coffee',
     splToken: MAINNET_USDC_MINT,
+    reference: refKey,
   })
 
   assert.ok(uri.includes(`spl-token=${MAINNET_USDC_MINT}`))
+  assert.ok(uri.includes(`reference=${refKey}`))
   assert.ok(uri.includes('amount=19.210000'))
   const parsed = parseScannedPayload(uri)
   assert.equal(parsed.kind, 'solana_pay')
   assert.equal(parsed.recipient, DEMO_MERCHANT_VAULT)
+  assert.equal(parsed.reference, refKey)
   assert.equal(parsed.fiatCode, 'KES')
   assert.equal(parsed.amountFiat, 2500)
   assert.equal(parsed.amountUsdc, 19.21)
   assert.equal(parsed.label, 'Nairobi Java POS')
   assert.equal(parsed.mint, MAINNET_USDC_MINT)
   assert.ok(parsed.memo?.includes('SOKOPAY|KES:2500|Coffee'))
+})
+
+test('parses percent-encoded sokopay://scan?payload= Hermes Android Share-Sheet URLs cleanly', () => {
+  const shared =
+    'sokopay://scan?payload=https%3A%2F%2Fdexscreener.com%2Fsolana%2FJUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN'
+  const parsed = parseScannedPayload(shared)
+  assert.equal(parsed.kind, 'token_mint')
+  assert.equal(parsed.mint, 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN')
+  assert.equal(parsed.extractedFromShare, true)
 })
 
 test('parses raw SPL mint addresses and shared Pump.fun / DexScreener URLs from Android Share-Sheet', () => {

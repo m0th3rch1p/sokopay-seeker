@@ -214,6 +214,33 @@ export function fetchDiscoverTokens(fiat: FiatCode = 'KES'): Promise<DiscoverRes
   return getJson<DiscoverResponse>(`/v1/discover?fiat=${encodeURIComponent(fiat.toLowerCase())}`)
 }
 
+export interface SwapToMerchantResponse {
+  inputMint: string
+  outputMint: string
+  inAmount: string
+  outAmount: string
+  outUsdc: number
+  priceImpactPct: number | null
+  transaction: string | null
+  requestId: string | null
+  source: string
+  attribution: AttributionMeta
+  timestamp: string
+}
+
+export function fetchSwapToMerchantRoute(params: {
+  inputMint: string
+  amountRaw: string
+  taker?: string
+}): Promise<SwapToMerchantResponse> {
+  const qs = new URLSearchParams({
+    inputMint: params.inputMint,
+    amountRaw: params.amountRaw,
+  })
+  if (params.taker) qs.set('taker', params.taker)
+  return getJson<SwapToMerchantResponse>(`/v1/swap-to-merchant?${qs.toString()}`)
+}
+
 export function fetchWalletOverview(address: string, fiat: FiatCode = 'KES'): Promise<WalletOverviewResponse> {
   return getJson<WalletOverviewResponse>(
     `/v1/wallet/${encodeURIComponent(address)}/overview?fiat=${encodeURIComponent(fiat.toLowerCase())}`,

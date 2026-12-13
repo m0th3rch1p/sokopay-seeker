@@ -15,13 +15,15 @@ import * as Haptics from 'expo-haptics'
 import * as WebBrowser from 'expo-web-browser'
 import Clipboard from '@react-native-clipboard/clipboard'
 import { useLocalSearchParams } from 'expo-router'
-import { PublicKey } from '@solana/web3.js'
+import { PublicKey, VersionedTransaction } from '@solana/web3.js'
+import { toByteArray } from 'react-native-quick-base64'
 import { useMobileWallet } from '@wallet-ui/react-native-web3js'
 import Snackbar from 'react-native-snackbar'
 import { useCluster } from '@/components/cluster/cluster-provider'
 import { CoinGeckoAttribution } from '@/components/coingecko-attribution'
 import {
   fetchFxRates,
+  fetchSwapToMerchantRoute,
   fetchTokenAudit,
   fetchWalletPaymentRoutes,
   FiatCode,
@@ -279,49 +281,108 @@ export default function ScanScreen() {
       if (!gasOk) return
 
       const recipientKey = new PublicKey(parsedQr.recipient || DEMO_MERCHANT_VAULT)
+      const referenceKey = parsedQr.reference ? new PublicKey(parsedQr.reference) : undefined
       const billFiat = parsedQr.amountFiat ?? amountFiatNum ?? 2500
       const billUsd = Number((billFiat / (fiatPerUsd || 130.16)).toFixed(2))
       const targetUsdcMint = isDevnet ? DEVNET_USDC_MINT : MAINNET_USDC_MINT
-
-      // Prefer real SPL Token createTransferCheckedInstruction when payer holds USDC;
-      // otherwise execute explicitly labeled Devnet/Instant SOL Equivalent + Solana Memo settlement
-      setTxStatusText('Checking SPL USDC balance...')
-      const splBal = await getSplTokenBalance(connection, payer, targetUsdcMint)
-      const useDirectSplUsdc = splBal.uiAmount >= billUsd && billUsd > 0
+      const chosen = selectedRoute
 
       let signature: string
       let settledSymbol: string
       let settledSol = 0
       let memo: string
 
-      if (useDirectSplUsdc) {
-        settledSymbol = 'USDC'
-        memo = `SOKOPAY|SPL_USDC|${fiat}:${billFiat}|USD:${billUsd.toFixed(2)}|${(parsedQr.label || 'POS').slice(0, 20)}`
-        setTxStatusText('Awaiting MWA SPL USDC signature...')
+      // 1. In-App MWA Jupiter Swap V2 Route when user selects a volatile SPL token on Mainnet
+      if (!isDevnet && chosen && chosen.settlementKind === 'SWAP_TO_USDC' && chosen.requiredTokenAmount) {
+        setTxStatusText(`Building Jupiter Swap V2 (${chosen.symbol} -> USDC)...`)
+        const splCheck = await getSplTokenBalance(connection, payer, chosen.mint)
+        if (splCheck.uiAmount >= chosen.requiredTokenAmount) {
+          const amountRaw = String(
+            Math.max(1, Math.round(chosen.requiredTokenAmount * 10 ** splCheck.decimals)),
+          )
+          const swapRes = await fetchSwapToMerchantRoute({
+            inputMint: chosen.mint,
+            amountRaw,
+            taker: payer.toBase58(),
+          })
+          if (swapRes.transaction) {
+            const vtx = VersionedTransaction.deserialize(toByteArray(swapRes.transaction))
+            const { context, value: latestBlockhash } = await connection.getLatestBlockhashAndContext('confirmed')
+            setTxStatusText(`Awaiting MWA signature (${chosen.symbol} -> USDC)...`)
+            signature = await signAndSendTransactions(vtx, context.slot)
+            setTxStatusText('Confirming Jupiter Swap V2 on Solana...')
+            await connection.confirmTransaction({ signature, ...latestBlockhash }, 'confirmed')
+            settledSymbol = chosen.symbol
+            memo = `SOKOPAY|JUP_V2|${chosen.symbol}->USDC|${fiat}:${billFiat}`
+            await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+            await appendReceipt({
+              kind: 'payment',
+              signature,
+              clusterId: selectedCluster.id,
+              fiatCode: fiat,
+              amountFiat: billFiat,
+              amountSol: 0,
+              tokenSymbol: settledSymbol,
+              tokenMint: chosen.mint,
+              verdict: audit?.verdict || 'SAFE',
+              score: audit?.score ?? 95,
+              recipient: recipientKey.toBase58(),
+              label: parsedQr.label || 'SokoPay Merchant',
+              memo,
+            })
+            setLastTxSig(signature)
+            Snackbar.show({
+              text: `Swapped ${chosen.symbol} -> USDC via MWA! ${ellipsify(signature, 6)}`,
+              duration: Snackbar.LENGTH_LONG,
+            })
+            return
+          }
+        }
+      }
+
+      // 2. Direct SPL USDC / Selected Stablecoin TransferChecked (when route is USDC/Stable or payer holds USDC)
+      const wantsSol = chosen?.settlementKind === 'INSTANT_SOL'
+      const splMintToUse =
+        chosen && (chosen.settlementKind === 'DIRECT_USDC' || chosen.settlementKind === 'DIRECT_STABLE') && !isDevnet
+          ? chosen.mint
+          : targetUsdcMint
+      setTxStatusText('Checking SPL balance...')
+      const splBal = wantsSol
+        ? { uiAmount: 0, decimals: 6, tokenProgram: undefined }
+        : await getSplTokenBalance(connection, payer, splMintToUse)
+      const useDirectSpl = !wantsSol && splBal.uiAmount >= billUsd && billUsd > 0
+
+      if (useDirectSpl) {
+        settledSymbol = chosen?.symbol || 'USDC'
+        memo = `SOKOPAY|SPL_${settledSymbol}|${fiat}:${billFiat}|USD:${billUsd.toFixed(2)}|${(parsedQr.label || 'POS').slice(0, 20)}`
+        setTxStatusText(`Awaiting MWA SPL ${settledSymbol} signature...`)
         const { transaction, latestBlockhash, minContextSlot } = await buildSokoPaySplTransferTransaction({
           connection,
           payer,
           recipient: recipientKey,
-          mint: new PublicKey(targetUsdcMint),
+          mint: new PublicKey(splMintToUse),
           amountUi: isDevnet ? Math.min(billUsd, 1.0) : billUsd,
           decimals: splBal.decimals,
           tokenProgram: splBal.tokenProgram,
+          reference: referenceKey,
           memoText: memo,
         })
         signature = await signAndSendTransactions(transaction, minContextSlot)
-        setTxStatusText('Confirming SPL USDC settlement...')
+        setTxStatusText(`Confirming SPL ${settledSymbol} settlement...`)
         await connection.confirmTransaction({ signature, ...latestBlockhash }, 'confirmed')
       } else {
+        // 3. Instant SOL Equivalent + Official Solana Pay Reference Key + Memo
         settledSymbol = 'SOL'
         const rawSol = solPriceFiat && solPriceFiat > 0 ? billFiat / solPriceFiat : 0.005
         settledSol = isDevnet ? Math.min(rawSol, 0.005) : rawSol
         memo = `SOKOPAY|SOL_EQ|${fiat}:${billFiat}|USD:${billUsd.toFixed(2)}|${(parsedQr.label || 'POS').slice(0, 20)}`
-        setTxStatusText('Awaiting MWA signature...')
+        setTxStatusText('Awaiting MWA SOL settlement signature...')
         const { transaction, latestBlockhash, minContextSlot } = await buildSokoPayTransaction({
           connection,
           payer,
           recipient: recipientKey,
           amountSol: settledSol,
+          reference: referenceKey,
           memoText: memo,
         })
         signature = await signAndSendTransactions(transaction, minContextSlot)
@@ -338,7 +399,7 @@ export default function ScanScreen() {
         amountFiat: billFiat,
         amountSol: settledSol,
         tokenSymbol: settledSymbol,
-        tokenMint: useDirectSplUsdc ? targetUsdcMint : 'So11111111111111111111111111111111111111112',
+        tokenMint: useDirectSpl ? splMintToUse : 'So11111111111111111111111111111111111111112',
         verdict: audit?.verdict || 'SAFE',
         score: audit?.score ?? 95,
         recipient: recipientKey.toBase58(),
@@ -348,7 +409,7 @@ export default function ScanScreen() {
 
       setLastTxSig(signature)
       Snackbar.show({
-        text: `Settled via ${useDirectSplUsdc ? 'SPL USDC' : 'SOL + Memo'}! ${ellipsify(signature, 6)}`,
+        text: `Settled via ${useDirectSpl ? `SPL ${settledSymbol}` : 'SOL + Reference Memo'}! ${ellipsify(signature, 6)}`,
         duration: Snackbar.LENGTH_LONG,
       })
     } catch (err) {
@@ -647,7 +708,9 @@ export default function ScanScreen() {
                     <Text style={styles.payBtnText}>
                       {txBusy
                         ? txStatusText || 'Signing via MWA...'
-                        : `Pay ${parsedQr.fiatCode || fiat} ${(parsedQr.amountFiat ?? amountFiatNum ?? 2500).toLocaleString()} via MWA`}
+                        : selectedRoute
+                          ? `Pay ${parsedQr.fiatCode || fiat} ${(parsedQr.amountFiat ?? amountFiatNum ?? 2500).toLocaleString()} via ${selectedRoute.symbol} (MWA)`
+                          : `Pay ${parsedQr.fiatCode || fiat} ${(parsedQr.amountFiat ?? amountFiatNum ?? 2500).toLocaleString()} via MWA`}
                     </Text>
                   </Pressable>
                   {selectedRoute && selectedRoute.settlementKind === 'SWAP_TO_USDC' ? (

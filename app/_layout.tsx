@@ -5,12 +5,13 @@ import { router, Stack } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
 import 'react-native-reanimated'
 import { AppProviders } from '@/components/app-providers'
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import * as SplashScreen from 'expo-splash-screen'
 import { View } from 'react-native'
 import { useTrackLocations } from '@/hooks/use-track-locations'
 import { AppSplashController } from '@/components/app-splash-controller'
 import { useAuth } from '@/components/auth/auth-provider'
+import { extractCustomSchemeParam } from '@/lib/solana-pay'
 
 SplashScreen.preventAutoHideAsync()
 
@@ -46,35 +47,39 @@ export default function RootLayout() {
 
 function RootNavigator() {
   const { isAuthenticated, enterGuestMode } = useAuth()
+  const initialHandledRef = useRef(false)
+  const isAuthRef = useRef(isAuthenticated)
 
-  // Handle Android Share-Sheet (ACTION_SEND -> sokopay://scan?payload=...) & solana: deep links
+  useEffect(() => {
+    isAuthRef.current = isAuthenticated
+  }, [isAuthenticated])
+
+  // Handle Android Share-Sheet (ACTION_SEND), NFC Tap-to-Pay (ACTION_NDEF_DISCOVERED), & solana: deep links
   useEffect(() => {
     const handleIncomingUrl = (rawUrl: string | null) => {
       if (!rawUrl) return
       const low = rawUrl.toLowerCase()
       if (low.startsWith('solana:') || low.startsWith('sokopay://scan')) {
-        if (!isAuthenticated) {
+        if (!isAuthRef.current) {
           enterGuestMode()
         }
-        let payload = rawUrl
-        if (low.startsWith('sokopay://scan')) {
-          try {
-            const parsed = new URL(rawUrl)
-            payload = parsed.searchParams.get('payload') || rawUrl
-          } catch {
-            payload = rawUrl
-          }
-        }
+        // Pure regex extraction — never relies on Hermes custom-scheme new URL().searchParams
+        const payload = low.startsWith('sokopay://scan')
+          ? extractCustomSchemeParam(rawUrl, 'payload') || extractCustomSchemeParam(rawUrl, 'mint') || rawUrl
+          : rawUrl
         setTimeout(() => {
           router.replace({ pathname: '/(tabs)/scan', params: { payload } })
         }, 60)
       }
     }
 
-    void Linking.getInitialURL().then(handleIncomingUrl)
+    if (!initialHandledRef.current) {
+      initialHandledRef.current = true
+      void Linking.getInitialURL().then(handleIncomingUrl)
+    }
     const sub = Linking.addEventListener('url', (event) => handleIncomingUrl(event.url))
     return () => sub.remove()
-  }, [enterGuestMode, isAuthenticated])
+  }, [enterGuestMode])
 
   return (
     <Stack screenOptions={{ headerShown: false }}>

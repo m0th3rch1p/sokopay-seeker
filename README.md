@@ -4,21 +4,23 @@
 
 - **Track:** CoinGecko *Long Tail* Hackathon — **Solana Mobile (Seeker Mobile Apps)**
 - **Live CoinGecko Analyst Proxy:** `https://sokopay-coingecko-proxy.binasta.workers.dev` *(zero API keys ever bundled in APK or repo)*
-- **Installable Release-Signed APK:** `[ATTACH_GITHUB_RELEASE_APK_URL]`
+- **Installable Release-Signed APK (`v1.3.0`, `arm64-v8a` + `x86_64`, zero keys):** [Download `sokopay-seeker-v1.3.0.apk`](https://github.com/m0th3rch1p/sokopay-seeker/releases/download/v1.3.0/sokopay-seeker-v1.3.0.apk)
 - **Demo Video (≤ 3:00):** `[ATTACH_PUBLIC_DEMO_VIDEO_URL]`
 
 ---
 
-## Screenshots
+## Screenshots (Captured Live on Physical Android Hardware)
 
-> *(Add 2–4 device screenshots before submitting: (1) Android Share-Sheet → 9-check Token-2022 Safety Shield, (2) Merchant Till POS KES Solana Pay QR + `$SKR`/SGT Seeker Perks badge, (3) CoinGecko Best-Token Wallet Payment Router + MWA SPL/Memo confirmation, (4) Offline Receipt Ledger + Solscan proof.)*
+| Sign-In & MWA Hero | Android Share-Sheet → Safety Shield | Solana Pay Checkout & Payment Router | Merchant Till POS (`reference` Soundbox) |
+| :---: | :---: | :---: | :---: |
+| ![Sign-In Hero](docs/screenshots/01-signin-hero.png) | ![Share-Sheet Safety Shield](docs/screenshots/02-share-sheet-safety-shield.png) | ![Merchant Checkout & Router](docs/screenshots/03-merchant-checkout-router.png) | ![Merchant Till POS](docs/screenshots/04-merchant-till-pos.png) |
 
 ---
 
 ## Why This Only Makes Sense on a Phone (Android-OS Moat)
 
-1. **Android System Share-Sheet & `solana:` Intent Handler (`plugins/with-android-share-intent.js`):** Highlight or share *any* Solana contract address, Pump.fun/DexScreener/Solscan link, or `solana:` payment URI from **X, Telegram, or WhatsApp** → tap **"Check & Pay with SokoPay"** → SokoPay opens directly into the 9-check Safety Shield or Merchant Checkout. Impossible in a browser tab or PWA.
-2. **Wallet-Driven Best-Token Merchant Checkout (Fixes the "Pay With Any Token" UX):** Scanning a merchant's KES 2,500 Solana Pay QR does *not* run a meaningless rug-pull check on USDC—instead, SokoPay pulls the payer's holdings via CoinGecko `/onchain/wallets/{address}/balances?networks=solana`, scores each token's realizable exit liquidity & slippage for the KES bill, recommends the cleanest route (0%-slippage **Direct SPL USDC** via `createTransferCheckedInstruction` + idempotent ATA, or explicitly labeled **Devnet SOL Equivalent + Memo**), and blocks illiquid dust traps.
+1. **Android System Share-Sheet, NFC Tap-to-Pay & `solana:` Intent Handler (`plugins/with-android-share-intent.js`):** Highlight or share *any* Solana contract address, Pump.fun/DexScreener/Solscan link, or `solana:` payment URI from **X, Telegram, or WhatsApp** → tap **"Check & Pay with SokoPay"** — OR physically tap an **NFC NDEF tag** (`ACTION_NDEF_DISCOVERED` for `solana:`/`sokopay:`) to wake SokoPay directly into Checkout or the 9-check Safety Shield. Impossible in a browser tab or PWA.
+2. **Live Two-Sided Solana Pay `reference`-Key Soundbox + Best-Token Wallet Router:** Merchant POS attaches a unique ephemeral Solana Pay `reference` key to every KES/USD bill QR and polls `getSignaturesForAddress(reference)` every 2.5s—the instant a customer signs via MWA (~400ms), the Merchant POS automatically flips emerald green (`"✓ PAYMENT RECEIVED ON SOLANA"`), vibrates, and saves the receipt. On the payer side, SokoPay pulls the payer's holdings via CoinGecko `/onchain/wallets/{address}/balances?networks=solana`, scores each token's realizable exit liquidity & slippage, and routes straight into **Direct SPL USDC (`createTransferCheckedInstruction`)**, **In-App MWA Jupiter Swap V2 (`/v1/swap-to-merchant`)**, or **Devnet SOL + Reference Memo** while blocking illiquid dust traps.
 3. **Camera-First "Scan Before You Buy" Token-2022 Safety Shield:** Point the native camera at any token QR or share a CA to run 9 live checks—including **Solana RPC Token-2022** inspection (`mintAuthority`, `freezeAuthority`, `permanentDelegate`, `transferFeeConfig` transfer-tax rug check, `scaledUiAmountConfig` xStocks RWA badge), **DEX pool-vault exclusion** on Top-10 holders, and **24h Hourly OHLCV** flash-dump candle detection.
 4. **Offline-First Receipts + Seeker `$SKR`/SGT Perks:** Every signed payment or safety stamp writes an immutable **Solana Memo Program** receipt (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`) persisted locally via AsyncStorage, while Merchant POS checks connected wallets on-chain for **`$SKR`** (`SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3`) and the **Seeker Genesis Token** Token-2022 group (`GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te`).
 
@@ -49,7 +51,7 @@ All CoinGecko traffic is routed through our Cloudflare Worker proxy ([proxy/src/
 
 - **Official Native Scaffold:** Created with `npx solana-mobile@latest create sokopay-seeker --template expo-web3js-wallet` (native React Native / Expo Android build — zero PWAs, webshells, or Bubblewrap wrappers).
 - **Hardened Mobile Wallet Adapter (MWA):** Uses `@wallet-ui/react-native-web3js` (`connect()` + `signAndSendTransactions`), AsyncStorage PublicKey rehydration guard (`lib/pubkey.ts`), **automatic 0.5 SOL Devnet airdrop** for freshly generated 0-SOL Fake Wallets (with 1-tap `faucet.solana.com` fallback if rate-limited), and real SPL Token `createTransferCheckedInstruction` + Solana Memo v2 settlement (`lib/solana-pay.ts`).
-- **Native Android OS & Hardware Integration:** Android `ACTION_SEND` Share-Sheet & `solana:` URI deep-link plugin (`plugins/with-android-share-intent.js`), throttled back-camera QR scanner (`expo-camera`), tactile haptics (`expo-haptics`), offline receipt storage (`AsyncStorage`), blocked SMS/CALL/overlay permissions (`app.json`), and Solana dApp Store manifest (`publishing/config.yaml`).
+- **Native Android OS & Hardware Integration:** Android `ACTION_SEND` Share-Sheet, hardware NFC `ACTION_NDEF_DISCOVERED`, & `solana:` URI deep-link plugin (`plugins/with-android-share-intent.js`), throttled back-camera QR scanner (`expo-camera` with `recordAudioAndroid: false`), tactile haptics (`expo-haptics`), offline receipt storage (`AsyncStorage`), blocked `SEND_SMS`/`CALL_PHONE`/`SYSTEM_ALERT_WINDOW`/`RECORD_AUDIO` permissions (`app.json`), and Solana dApp Store manifest (`publishing/config.yaml`).
 - **Seeker-Specific Perks:** On-chain `$SKR` SPL token balance and Token-2022 Seeker Genesis Token group verification (`lib/solana-pay.ts`).
 
 ---

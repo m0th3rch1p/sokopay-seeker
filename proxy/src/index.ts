@@ -273,7 +273,7 @@ export default {
       return json({
         ok: true,
         service: "sokopay-coingecko-proxy",
-        version: "1.2.0",
+        version: "1.3.0",
         mode: proConfigured ? "analyst_live" : "demo_fallback",
         seekerBonusConstants: {
           skrMint: SKR_TOKEN_MINT,
@@ -679,6 +679,46 @@ export default {
         },
         200,
         30,
+      );
+    }
+
+    // 6b. In-App Mainnet Jupiter Swap V2 Quote & Unsigned Tx (/v1/swap-to-merchant)
+    if (pathname === "/v1/swap-to-merchant") {
+      const inputMint = (url.searchParams.get("inputMint") || "").trim();
+      const amountRaw = (url.searchParams.get("amountRaw") || "").trim();
+      const taker = (url.searchParams.get("taker") || "").trim();
+      const outputMint = (url.searchParams.get("outputMint") || "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v").trim();
+      if (!isValidSolanaAddress(inputMint) || !/^\d+$/.test(amountRaw) || amountRaw === "0") {
+        return json({ error: "Valid inputMint and integer amountRaw required" }, 400, 0);
+      }
+      const jupQs = new URLSearchParams({
+        inputMint,
+        outputMint,
+        amount: amountRaw,
+      });
+      if (taker && isValidSolanaAddress(taker)) {
+        jupQs.set("taker", taker);
+      }
+      const jup = await fetchJson(`https://api.jup.ag/swap/v2/order?${jupQs.toString()}`);
+      if (!jup || !jup.outAmount) {
+        return json({ error: "No Jupiter Swap V2 route available for this token/amount" }, 502, 0);
+      }
+      return json(
+        {
+          inputMint,
+          outputMint,
+          inAmount: jup.inAmount,
+          outAmount: jup.outAmount,
+          outUsdc: Math.round((Number(jup.outAmount) / 1e6) * 100) / 100,
+          priceImpactPct: asNum(jup.priceImpactPct),
+          transaction: typeof jup.transaction === "string" ? jup.transaction : null,
+          requestId: jup.requestId || null,
+          source: "api.jup.ag/swap/v2/order",
+          attribution: ATTRIBUTION,
+          timestamp: new Date().toISOString(),
+        },
+        200,
+        5,
       );
     }
 

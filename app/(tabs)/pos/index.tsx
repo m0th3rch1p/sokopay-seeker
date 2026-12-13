@@ -1,10 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { SafeAreaView } from 'react-native-safe-area-context'
 import QRCode from 'react-qr-code'
 import Clipboard from '@react-native-clipboard/clipboard'
+import * as Haptics from 'expo-haptics'
+import * as WebBrowser from 'expo-web-browser'
 import Snackbar from 'react-native-snackbar'
 import { router } from 'expo-router'
+import { Keypair, PublicKey } from '@solana/web3.js'
 import { useMobileWallet } from '@wallet-ui/react-native-web3js'
 import { useCluster } from '@/components/cluster/cluster-provider'
 import { CoinGeckoAttribution } from '@/components/coingecko-attribution'
@@ -16,7 +19,9 @@ import {
   DEVNET_USDC_MINT,
   MAINNET_USDC_MINT,
   SeekerOnchainStatus,
+  solscanTxUrl,
 } from '@/lib/solana-pay'
+import { appendReceipt } from '@/lib/receipt-ledger'
 import { toBase58Str, toPubkey } from '@/lib/pubkey'
 import { ellipsify } from '@/utils/ellipsify'
 
@@ -31,6 +36,11 @@ export default function MerchantPosScreen() {
   const [note, setNote] = useState('Coffee + WiFi')
   const [fx, setFx] = useState<FxResponse | null>(null)
   const [seekerPerks, setSeekerPerks] = useState<SeekerOnchainStatus | null>(null)
+
+  // Live Two-Sided Solana Pay reference-key auto-confirmation ("M-Pesa / UPI Soundbox Mode")
+  const [billRef, setBillRef] = useState<string>(() => Keypair.generate().publicKey.toBase58())
+  const [confirmedSig, setConfirmedSig] = useState<string | null>(null)
+  const recordedRef = useRef<string | null>(null)
 
   const walletBase58 = toBase58Str(account?.address)
   const isDevnet = selectedCluster.id.includes('devnet')
@@ -91,17 +101,74 @@ export default function MerchantPosScreen() {
         label: merchantName,
         note,
         splToken: isDevnet ? DEVNET_USDC_MINT : MAINNET_USDC_MINT,
+        reference: billRef,
       }),
-    [recipientAddr, usdcAmount, amountNum, fiat, merchantName, note, isDevnet],
+    [recipientAddr, usdcAmount, amountNum, fiat, merchantName, note, isDevnet, billRef],
   )
+
+  // Poll Solana RPC getSignaturesForAddress(reference) every 2.5s for instant Soundbox settlement confirmation
+  useEffect(() => {
+    if (confirmedSig) return
+    let active = true
+    const refPubkey = new PublicKey(billRef)
+
+    const poll = async () => {
+      try {
+        const sigs = await connection.getSignaturesForAddress(refPubkey, { limit: 1 }, 'confirmed')
+        if (!active || sigs.length === 0) return
+        const hit = sigs[0]
+        if (hit?.signature && !hit.err && recordedRef.current !== hit.signature) {
+          recordedRef.current = hit.signature
+          setConfirmedSig(hit.signature)
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+          await appendReceipt({
+            kind: 'payment',
+            signature: hit.signature,
+            clusterId: selectedCluster.id,
+            fiatCode: fiat,
+            amountFiat: amountNum || 2500,
+            amountSol: solAmount,
+            tokenSymbol: 'USDC/SOL',
+            tokenMint: isDevnet ? DEVNET_USDC_MINT : MAINNET_USDC_MINT,
+            verdict: 'SAFE',
+            score: 100,
+            recipient: recipientAddr,
+            label: `${merchantName} (POS Received)`,
+            memo: `SOKOPAY|POS_RECEIVED|${fiat}:${amountNum}|REF:${billRef.slice(0, 8)}`,
+          })
+          Snackbar.show({
+            text: `✓ ${fiat} ${(amountNum || 2500).toLocaleString()} RECEIVED ON SOLANA!`,
+            duration: Snackbar.LENGTH_LONG,
+          })
+        }
+      } catch {
+        // silent poll retry
+      }
+    }
+
+    const timer = setInterval(() => {
+      void poll()
+    }, 2500)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [billRef, confirmedSig, connection, fiat, amountNum, solAmount, isDevnet, recipientAddr, merchantName, selectedCluster.id])
+
+  function handleResetBill(nextAmt?: string) {
+    if (nextAmt !== undefined) setAmountStr(nextAmt)
+    setConfirmedSig(null)
+    recordedRef.current = null
+    setBillRef(Keypair.generate().publicKey.toBase58())
+  }
 
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <Text style={styles.title}>Merchant Till POS</Text>
         <Text style={styles.sub}>
-          Price in local fiat ({fiat}). Customers scan your spec-compliant Solana Pay USDC QR and pay with the lowest-
-          slippage asset in their wallet.
+          Price in local fiat ({fiat}). Generates an official Solana Pay QR with a live ephemeral reference key for
+          instant M-Pesa-style settlement confirmation (QR or NFC NDEF tap).
         </Text>
 
         {/* Seeker Bonus Verification Strip */}
@@ -144,14 +211,14 @@ export default function MerchantPosScreen() {
             style={styles.bigInput}
             keyboardType="numeric"
             value={amountStr}
-            onChangeText={setAmountStr}
+            onChangeText={(txt) => handleResetBill(txt)}
             placeholder="2500"
             placeholderTextColor="#64748B"
           />
 
           <View style={styles.quickRow}>
             {QUICK_AMOUNTS.map((amt) => (
-              <Pressable key={amt} style={styles.quickBtn} onPress={() => setAmountStr(String(amt))}>
+              <Pressable key={amt} style={styles.quickBtn} onPress={() => handleResetBill(String(amt))}>
                 <Text style={styles.quickText}>{amt.toLocaleString()}</Text>
               </Pressable>
             ))}
@@ -184,34 +251,58 @@ export default function MerchantPosScreen() {
           </View>
         </View>
 
-        {/* Live Solana Pay QR Code */}
-        <View style={styles.qrCard}>
-          <Text style={styles.qrHeader}>
-            {merchantName || 'SokoPay Till'} — {fiat} {amountNum.toLocaleString()}
-          </Text>
-          <View style={styles.qrWrap}>
-            <QRCode value={qrUri} size={210} bgColor="#FFFFFF" fgColor="#080615" />
+        {/* Live Solana Pay QR + Soundbox Confirmation Card */}
+        {confirmedSig ? (
+          <View style={styles.paidCard}>
+            <Text style={styles.paidCheck}>✓ PAYMENT RECEIVED ON SOLANA</Text>
+            <Text style={styles.paidBig}>
+              {fiat} {(amountNum || 2500).toLocaleString()}
+            </Text>
+            <Text style={styles.paidSub}>
+              {merchantName} • Reference {ellipsify(billRef, 6)} confirmed on {selectedCluster.name}
+            </Text>
+            <Pressable
+              style={styles.paidSolscanBtn}
+              onPress={() => void WebBrowser.openBrowserAsync(solscanTxUrl(confirmedSig, selectedCluster.id))}
+            >
+              <Text style={styles.paidSolscanText}>View Proof on Solscan: {ellipsify(confirmedSig, 8)} ↗</Text>
+            </Pressable>
+            <Pressable style={styles.newBillBtn} onPress={() => handleResetBill()}>
+              <Text style={styles.newBillText}>Create New Merchant Bill</Text>
+            </Pressable>
           </View>
-          <Text style={styles.qrAddr}>Till Vault: {ellipsify(recipientAddr, 6)}</Text>
+        ) : (
+          <View style={styles.qrCard}>
+            <Text style={styles.qrHeader}>
+              {merchantName || 'SokoPay Till'} — {fiat} {amountNum.toLocaleString()}
+            </Text>
+            <View style={styles.qrWrap}>
+              <QRCode value={qrUri} size={210} bgColor="#FFFFFF" fgColor="#080615" />
+            </View>
+            <Text style={styles.qrAddr}>
+              Till Vault: {ellipsify(recipientAddr, 6)} • Ref: {ellipsify(billRef, 5)}
+            </Text>
+            <Text style={styles.listenBadge}>● Listening live on Solana RPC for payment confirmation...</Text>
 
-          <View style={styles.qrActions}>
-            <Pressable
-              style={styles.copyBtn}
-              onPress={() => {
-                Clipboard.setString(qrUri)
-                Snackbar.show({ text: 'Solana Pay URI copied', duration: Snackbar.LENGTH_SHORT })
-              }}
-            >
-              <Text style={styles.copyBtnText}>Copy Payment URI</Text>
-            </Pressable>
-            <Pressable
-              style={styles.testPayBtn}
-              onPress={() => router.push({ pathname: '/(tabs)/scan', params: { payload: qrUri } })}
-            >
-              <Text style={styles.testPayBtnText}>Test Checkout →</Text>
-            </Pressable>
+            <View style={styles.qrActions}>
+              <Pressable
+                style={styles.copyBtn}
+                onPress={() => {
+                  Clipboard.setString(qrUri)
+                  Snackbar.show({ text: 'Solana Pay URI (with reference) copied', duration: Snackbar.LENGTH_SHORT })
+                }}
+              >
+                <Text style={styles.copyBtnText}>Copy Payment URI</Text>
+              </Pressable>
+              <Pressable
+                style={styles.testPayBtn}
+                onPress={() => router.push({ pathname: '/(tabs)/scan', params: { payload: qrUri } })}
+              >
+                <Text style={styles.testPayBtnText}>Test Checkout →</Text>
+              </Pressable>
+            </View>
           </View>
-        </View>
+        )}
 
         <CoinGeckoAttribution mode={fx?.mode} endpointsCount={fx?.endpointsUsed?.length} />
       </ScrollView>
@@ -293,11 +384,12 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     padding: 16,
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
   },
   qrHeader: { color: '#FFFFFF', fontSize: 16, fontWeight: '900' },
   qrWrap: { backgroundColor: '#FFFFFF', padding: 14, borderRadius: 14 },
   qrAddr: { color: '#94A3B8', fontSize: 12 },
+  listenBadge: { color: '#34D399', fontSize: 11.5, fontWeight: '700' },
   qrActions: { flexDirection: 'row', gap: 10, width: '100%' },
   copyBtn: {
     flex: 1,
@@ -315,4 +407,34 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   testPayBtnText: { color: '#052E16', fontWeight: '900', fontSize: 13 },
+  paidCard: {
+    backgroundColor: '#064E3B',
+    borderColor: '#10B981',
+    borderWidth: 2,
+    borderRadius: 18,
+    padding: 20,
+    alignItems: 'center',
+    gap: 10,
+  },
+  paidCheck: { color: '#6EE7B7', fontSize: 13, fontWeight: '900', letterSpacing: 0.8 },
+  paidBig: { color: '#FFFFFF', fontSize: 32, fontWeight: '900' },
+  paidSub: { color: '#A7F3D0', fontSize: 12.5, textAlign: 'center' },
+  paidSolscanBtn: {
+    backgroundColor: '#022C22',
+    borderColor: '#34D399',
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  paidSolscanText: { color: '#6EE7B7', fontWeight: '800', fontSize: 12.5 },
+  newBillBtn: {
+    backgroundColor: '#10B981',
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+    borderRadius: 12,
+    width: '100%',
+    alignItems: 'center',
+  },
+  newBillText: { color: '#052E16', fontWeight: '900', fontSize: 14 },
 })

@@ -1,17 +1,34 @@
 const { withAndroidManifest, withMainActivity } = require('@expo/config-plugins')
 
 /**
- * Android-OS-Only Moat Plugin for SokoPay Seeker:
+ * Android-OS-Only Moat Plugin for SokoPay Seeker (Zero Native C++ Deps):
  * 1. Registers Android System Share-Sheet (`ACTION_SEND` text/plain) -> "Check & Pay with SokoPay"
- *    so users can share ANY Solana contract address, Pump.fun/DexScreener link, or `solana:` QR
- *    directly from X, Telegram, or WhatsApp into SokoPay Safety Shield.
- * 2. Registers native `solana:` Solana Pay URI handler in AndroidManifest.
- * 3. Rewrites incoming `ACTION_SEND` `EXTRA_TEXT` inside `MainActivity.kt` into a `sokopay://scan?payload=...`
- *    VIEW intent so Expo Router opens the Scan & Pay Safety Shield immediately.
+ * 2. Registers native `solana:` Solana Pay URI handler (`ACTION_VIEW`)
+ * 3. Registers hardware NFC Tap-to-Pay (`ACTION_NDEF_DISCOVERED` for `solana:` & `sokopay:` URIs) + optional NFC feature
+ * 4. Rewrites incoming `ACTION_SEND` `EXTRA_TEXT` inside `MainActivity.kt` into `sokopay://scan?payload=...`
  */
 function withSokoPayAndroidShareIntent(config) {
   config = withAndroidManifest(config, (cfg) => {
-    const app = cfg.modResults.manifest.application?.[0]
+    const manifest = cfg.modResults.manifest
+    manifest['uses-permission'] = manifest['uses-permission'] || []
+    const hasNfcPerm = manifest['uses-permission'].some(
+      (p) => p.$?.['android:name'] === 'android.permission.NFC',
+    )
+    if (!hasNfcPerm) {
+      manifest['uses-permission'].push({ $: { 'android:name': 'android.permission.NFC' } })
+    }
+
+    manifest['uses-feature'] = manifest['uses-feature'] || []
+    const hasNfcFeat = manifest['uses-feature'].some(
+      (f) => f.$?.['android:name'] === 'android.hardware.nfc',
+    )
+    if (!hasNfcFeat) {
+      manifest['uses-feature'].push({
+        $: { 'android:name': 'android.hardware.nfc', 'android:required': 'false' },
+      })
+    }
+
+    const app = manifest.application?.[0]
     if (!app?.activity) return cfg
 
     const mainActivity =
@@ -47,6 +64,21 @@ function withSokoPayAndroidShareIntent(config) {
       })
     }
 
+    const hasNfcNdef = mainActivity['intent-filter'].some((f) =>
+      f.action?.some((a) => a.$?.['android:name'] === 'android.nfc.action.NDEF_DISCOVERED'),
+    )
+    if (!hasNfcNdef) {
+      mainActivity['intent-filter'].push({
+        $: { 'android:label': 'Tap to Pay via SokoPay (NFC)' },
+        action: [{ $: { 'android:name': 'android.nfc.action.NDEF_DISCOVERED' } }],
+        category: [{ $: { 'android:name': 'android.intent.category.DEFAULT' } }],
+        data: [
+          { $: { 'android:scheme': 'solana' } },
+          { $: { 'android:scheme': 'sokopay' } },
+        ],
+      })
+    }
+
     return cfg
   })
 
@@ -54,7 +86,10 @@ function withSokoPayAndroidShareIntent(config) {
     let src = cfg.modResults.contents
 
     if (!src.includes('import android.content.Intent')) {
-      src = src.replace('import android.os.Bundle', 'import android.content.Intent\nimport android.net.Uri\nimport android.os.Bundle')
+      src = src.replace(
+        'import android.os.Bundle',
+        'import android.content.Intent\nimport android.net.Uri\nimport android.os.Bundle',
+      )
     }
 
     if (!src.includes('rewriteShareIntent')) {

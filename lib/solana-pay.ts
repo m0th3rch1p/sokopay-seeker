@@ -27,6 +27,7 @@ export interface ParsedSokoQr {
   kind: 'solana_pay' | 'token_mint' | 'invalid'
   recipient?: string
   mint?: string
+  reference?: string
   amount?: number
   amountUsdc?: number
   amountSol?: number
@@ -59,6 +60,7 @@ export function buildSokoPayQrUri(params: {
   label?: string
   note?: string
   splToken?: string
+  reference?: string
 }): string {
   const qs = new URLSearchParams()
   if (params.splToken && params.amountUsdc !== undefined && params.amountUsdc > 0) {
@@ -66,6 +68,9 @@ export function buildSokoPayQrUri(params: {
     qs.set('spl-token', params.splToken)
   } else if (params.amountSol !== undefined && params.amountSol > 0) {
     qs.set('amount', params.amountSol.toFixed(6))
+  }
+  if (params.reference && BASE58_RE.test(params.reference)) {
+    qs.set('reference', params.reference)
   }
   qs.set('label', params.label?.trim() || 'SokoPay Merchant')
   const cleanNote = (params.note || 'POS').replace(/[|&?]/g, '').slice(0, 32)
@@ -75,21 +80,30 @@ export function buildSokoPayQrUri(params: {
   return `solana:${params.recipient}?${qs.toString()}`
 }
 
+/**
+ * Pure regex custom-scheme query parameter extractor (Hermes-safe without WHATWG URL polyfill).
+ */
+export function extractCustomSchemeParam(rawUrl: string, paramName: string): string | null {
+  const re = new RegExp(`[?&]${paramName}=([^&#]+)`, 'i')
+  const m = rawUrl.match(re)
+  if (!m?.[1]) return null
+  try {
+    return decodeURIComponent(m[1].replace(/\+/g, ' '))
+  } catch {
+    return m[1]
+  }
+}
+
 export function parseScannedPayload(rawInput: string): ParsedSokoQr {
   const raw = rawInput.trim()
   if (!raw) return { kind: 'invalid', raw }
 
-  // 0. Unwrap sokopay://scan?payload=... deep links
+  // 0. Unwrap sokopay://scan?payload=... deep links (pure regex — Hermes custom-scheme safe!)
   if (raw.toLowerCase().startsWith('sokopay://')) {
-    try {
-      const u = new URL(raw)
-      const inner = u.searchParams.get('payload') || u.searchParams.get('mint') || ''
-      if (inner) {
-        const res = parseScannedPayload(decodeURIComponent(inner))
-        return { ...res, extractedFromShare: true }
-      }
-    } catch {
-      // fall through
+    const inner = extractCustomSchemeParam(raw, 'payload') || extractCustomSchemeParam(raw, 'mint') || ''
+    if (inner) {
+      const res = parseScannedPayload(inner)
+      return { ...res, extractedFromShare: true }
     }
   }
 
@@ -120,12 +134,15 @@ export function parseScannedPayload(rawInput: string): ParsedSokoQr {
 
     const splTokenParam = qs.get('spl-token') || qs.get('token') || undefined
     const validSplToken = splTokenParam && BASE58_RE.test(splTokenParam) ? splTokenParam : undefined
+    const refParam = qs.get('reference') || undefined
+    const validRef = refParam && BASE58_RE.test(refParam) ? refParam : undefined
     const validAmt = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : undefined
 
     return {
       kind: 'solana_pay',
       recipient,
       mint: validSplToken || MAINNET_USDC_MINT,
+      reference: validRef,
       amount: validAmt,
       amountUsdc: validSplToken ? validAmt : undefined,
       amountSol: !validSplToken ? validAmt : undefined,
@@ -242,6 +259,7 @@ export async function buildSokoPaySplTransferTransaction(params: {
   amountUi: number
   decimals: number
   tokenProgram?: PublicKey
+  reference?: PublicKey
   memoText: string
 }): Promise<{
   transaction: VersionedTransaction
@@ -258,6 +276,21 @@ export async function buildSokoPaySplTransferTransaction(params: {
   const destAta = getAssociatedTokenAddressSync(params.mint, params.recipient, true, tokenProgram)
   const rawUnits = BigInt(Math.max(1, Math.round(params.amountUi * 10 ** params.decimals)))
 
+  const transferIx = createTransferCheckedInstruction(
+    sourceAta,
+    params.mint,
+    destAta,
+    params.payer,
+    rawUnits,
+    params.decimals,
+    [],
+    tokenProgram,
+  )
+  // Official Solana Pay reference key attachment for two-sided Merchant POS auto-confirmation
+  if (params.reference) {
+    transferIx.keys.push({ pubkey: params.reference, isSigner: false, isWritable: false })
+  }
+
   const instructions: TransactionInstruction[] = [
     createAssociatedTokenAccountIdempotentInstruction(
       params.payer,
@@ -266,16 +299,7 @@ export async function buildSokoPaySplTransferTransaction(params: {
       params.mint,
       tokenProgram,
     ),
-    createTransferCheckedInstruction(
-      sourceAta,
-      params.mint,
-      destAta,
-      params.payer,
-      rawUnits,
-      params.decimals,
-      [],
-      tokenProgram,
-    ),
+    transferIx,
     createMemoInstruction(params.memoText.slice(0, 180), params.payer),
   ]
 
@@ -297,6 +321,7 @@ export async function buildSokoPayTransaction(params: {
   payer: PublicKey
   recipient: PublicKey
   amountSol: number
+  reference?: PublicKey
   memoText: string
 }): Promise<{
   transaction: VersionedTransaction
@@ -309,12 +334,17 @@ export async function buildSokoPayTransaction(params: {
   } = await params.connection.getLatestBlockhashAndContext()
 
   const lamports = Math.max(1000, Math.round(params.amountSol * LAMPORTS_PER_SOL))
+  const transferIx = SystemProgram.transfer({
+    fromPubkey: params.payer,
+    toPubkey: params.recipient,
+    lamports,
+  })
+  // Official Solana Pay reference key attachment for two-sided Merchant POS auto-confirmation
+  if (params.reference) {
+    transferIx.keys.push({ pubkey: params.reference, isSigner: false, isWritable: false })
+  }
   const instructions: TransactionInstruction[] = [
-    SystemProgram.transfer({
-      fromPubkey: params.payer,
-      toPubkey: params.recipient,
-      lamports,
-    }),
+    transferIx,
     createMemoInstruction(params.memoText.slice(0, 180), params.payer),
   ]
 

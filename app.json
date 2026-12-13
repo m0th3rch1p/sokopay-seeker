@@ -18,7 +18,8 @@
       "blockedPermissions": [
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.SEND_SMS",
-        "android.permission.CALL_PHONE"
+        "android.permission.CALL_PHONE",
+        "android.permission.RECORD_AUDIO"
       ],
       "package": "com.sokopay.seeker"
     },
@@ -38,7 +39,8 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow SokoPay to scan Solana Pay merchant QR codes and token addresses."
+          "cameraPermission": "Allow SokoPay to scan Solana Pay merchant QR codes and token addresses.",
+          "recordAudioAndroid": false
         }
       ],
       "./plugins/with-android-share-intent",

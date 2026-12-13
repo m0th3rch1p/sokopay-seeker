@@ -1,16 +1,16 @@
 # Solana dApp Store CLI publishing configuration (https://docs.solanamobile.com/dapp-publishing/overview)
 publisher:
   name: Njagi Muriithi (SokoPay)
-  website: https://github.com/bretmuriithi/sokopay-seeker
+  website: https://github.com/m0th3rch1p/sokopay-seeker
   email: njagibret@gmail.com
 app:
   name: SokoPay
   android_package: com.sokopay.seeker
   urls:
-    license_url: https://github.com/bretmuriithi/sokopay-seeker/blob/main/LICENSE
-    copyright_url: https://github.com/bretmuriithi/sokopay-seeker
-    privacy_policy_url: https://github.com/bretmuriithi/sokopay-seeker/blob/main/README.md
-    website: https://github.com/bretmuriithi/sokopay-seeker
+    license_url: https://github.com/m0th3rch1p/sokopay-seeker/blob/main/LICENSE
+    copyright_url: https://github.com/m0th3rch1p/sokopay-seeker
+    privacy_policy_url: https://github.com/m0th3rch1p/sokopay-seeker/blob/main/README.md
+    website: https://github.com/m0th3rch1p/sokopay-seeker
   media:
     - purpose: icon
       uri: ../assets/images/icon.png
