@@ -77,7 +77,8 @@ export function buildSokoPayQrUri(params: {
   qs.set('memo', `SOKOPAY|${params.fiatCode.toUpperCase()}:${params.amountFiat}|${cleanNote}`)
   qs.set('fiat', params.fiatCode.toUpperCase())
   qs.set('fiatAmount', String(params.amountFiat))
-  return `solana:${params.recipient}?${qs.toString()}`
+  // Strict RFC 3986 percent-encoding (%20 instead of +) per Solana Pay spec — prevents space-truncation on deep links
+  return `solana:${params.recipient}?${qs.toString().replace(/\+/g, '%20')}`
 }
 
 /**
@@ -107,10 +108,24 @@ export function parseScannedPayload(rawInput: string): ParsedSokoQr {
     }
   }
 
-  // 1. Direct or embedded Solana Pay URI (e.g. shared from WhatsApp/X/Telegram)
-  const solanaUriMatch = raw.match(EMBEDDED_SOLANA_URI_RE)
-  if (solanaUriMatch) {
-    const uri = solanaUriMatch[0]
+  // 1. Direct or embedded Solana Pay URI (e.g. scanned QR, NFC NDEF tap, or shared from WhatsApp/X/Telegram)
+  // If raw itself starts with `solana:`, NEVER truncate on spaces inside decoded `label` / `memo` query values!
+  let extractedUri: string | null = null
+  if (raw.toLowerCase().startsWith('solana:')) {
+    const firstLine = raw.split(/\r?\n/)[0].trim()
+    const [addrHead, ...restQuery] = firstLine.split('?')
+    const addrCandidate = addrHead.slice('solana:'.length).trim()
+    if (BASE58_RE.test(addrCandidate)) {
+      const normalizedQuery = restQuery.join('?').replace(/ /g, '%20')
+      extractedUri = normalizedQuery ? `solana:${addrCandidate}?${normalizedQuery}` : `solana:${addrCandidate}`
+    }
+  } else {
+    const solanaUriMatch = raw.match(EMBEDDED_SOLANA_URI_RE)
+    if (solanaUriMatch) extractedUri = solanaUriMatch[0]
+  }
+
+  if (extractedUri) {
+    const uri = extractedUri
     const withoutScheme = uri.slice('solana:'.length)
     const [addrPart, queryPart = ''] = withoutScheme.split('?')
     const recipient = addrPart.trim()

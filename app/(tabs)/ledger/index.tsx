@@ -46,9 +46,12 @@ export default function LedgerAndDiscoverScreen() {
   return (
     <SafeAreaView style={styles.root} edges={['top']}>
       <ScrollView contentContainerStyle={styles.scroll}>
-        <Text style={styles.title}>Offline Ledger &amp; Market</Text>
+        <View style={styles.headerRow}>
+          <Text style={styles.title}>Offline Ledger &amp; Market</Text>
+          <CoinGeckoAttribution compact mode={discover?.mode || 'analyst_live'} />
+        </View>
         <Text style={styles.sub}>
-          On-device verifiable receipts (persisted offline) + live CoinGecko Solana liquidity pools in KES.
+          On-device verifiable Solana Memo receipts (persisted offline) + live CoinGecko Solana pools in KES.
         </Text>
 
         <View style={styles.summaryRow}>
@@ -103,7 +106,7 @@ export default function LedgerAndDiscoverScreen() {
                 >
                   <View style={styles.itemTop}>
                     <Text style={styles.itemTitle}>
-                      {r.kind === 'payment' ? `💸 ${r.label || 'SokoPay Payment'}` : `🛡️ ${r.tokenSymbol} Audit Stamp`}
+                      {r.kind === 'payment' ? `[PAY] ${r.label || 'SokoPay Payment'}` : `[AUDIT] ${r.tokenSymbol} Safety Stamp`}
                     </Text>
                     <Text
                       style={[
@@ -160,9 +163,10 @@ export default function LedgerAndDiscoverScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#0A0D14' },
-  scroll: { padding: 16, gap: 14, paddingBottom: 32 },
-  title: { color: '#FFFFFF', fontSize: 24, fontWeight: '900' },
+  root: { flex: 1, backgroundColor: '#080B11' },
+  scroll: { padding: 14, gap: 12, paddingBottom: 32 },
+  headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 },
+  title: { color: '#F8FAFC', fontSize: 22, fontWeight: '900', letterSpacing: -0.4 },
   sub: { color: '#94A3B8', fontSize: 12.5, lineHeight: 18 },
   summaryRow: { flexDirection: 'row', gap: 10 },
   sumBox: {

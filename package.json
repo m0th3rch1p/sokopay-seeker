@@ -38,7 +38,7 @@
     }
   },
   "main": "./index.js",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "dependencies": {
     "@expo/metro-runtime": "~58.0.15",
     "@expo/vector-icons": "^15.0.2",

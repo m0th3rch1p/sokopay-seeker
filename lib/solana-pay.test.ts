@@ -25,6 +25,7 @@ test('builds and round-trip parses a spec-compliant Solana Pay USDC + KES + refe
   assert.ok(uri.includes(`spl-token=${MAINNET_USDC_MINT}`))
   assert.ok(uri.includes(`reference=${refKey}`))
   assert.ok(uri.includes('amount=19.210000'))
+  assert.ok(!uri.includes('+'), 'Solana Pay URI must use RFC 3986 %20 encoding, never +')
   const parsed = parseScannedPayload(uri)
   assert.equal(parsed.kind, 'solana_pay')
   assert.equal(parsed.recipient, DEMO_MERCHANT_VAULT)
@@ -35,6 +36,35 @@ test('builds and round-trip parses a spec-compliant Solana Pay USDC + KES + refe
   assert.equal(parsed.label, 'Nairobi Java POS')
   assert.equal(parsed.mint, MAINNET_USDC_MINT)
   assert.ok(parsed.memo?.includes('SOKOPAY|KES:2500|Coffee'))
+})
+
+test('preserves multi-word merchant labels and non-default fiat amounts (NGN 15000) across sokopay:// deep links without space truncation', () => {
+  const refKey = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU'
+  const uri = buildSokoPayQrUri({
+    recipient: DEMO_MERCHANT_VAULT,
+    amountUsdc: 9.68,
+    amountFiat: 15000,
+    fiatCode: 'NGN',
+    label: 'Lagos Victoria Island Cafe',
+    note: 'Espresso & Pastry',
+    splToken: MAINNET_USDC_MINT,
+    reference: refKey,
+  })
+  // Test both percent-encoded deep link AND legacy literal-space decoded deep link
+  const deepLink = `sokopay://scan?payload=${encodeURIComponent(uri)}`
+  const parsed = parseScannedPayload(deepLink)
+  assert.equal(parsed.kind, 'solana_pay')
+  assert.equal(parsed.label, 'Lagos Victoria Island Cafe')
+  assert.equal(parsed.fiatCode, 'NGN')
+  assert.equal(parsed.amountFiat, 15000)
+  assert.equal(parsed.reference, refKey)
+  assert.equal(parsed.extractedFromShare, true)
+
+  const legacyWithSpaces = `solana:${DEMO_MERCHANT_VAULT}?amount=9.68&spl-token=${MAINNET_USDC_MINT}&label=Nairobi Java POS&memo=SOKOPAY|NGN:15000|Coffee&fiat=NGN&fiatAmount=15000`
+  const parsedLegacy = parseScannedPayload(legacyWithSpaces)
+  assert.equal(parsedLegacy.label, 'Nairobi Java POS')
+  assert.equal(parsedLegacy.fiatCode, 'NGN')
+  assert.equal(parsedLegacy.amountFiat, 15000)
 })
 
 test('parses percent-encoded sokopay://scan?payload= Hermes Android Share-Sheet URLs cleanly', () => {

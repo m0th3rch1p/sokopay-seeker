@@ -30,6 +30,7 @@ export interface TokenAuditInput {
   sellPressureRatio: number | null; // 0..1 (sells / total trades)
   ohlcvVolatility24hPct?: number | null;
   ohlcvMaxHourlyDropPct?: number | null;
+  closes24h?: number[];
   topPoolDex: string | null;
   fiatCode: string;
   fiatPerUsd: number;
@@ -58,6 +59,7 @@ export interface TokenAuditVerdict {
   sellPressureRatio: number | null;
   ohlcvVolatility24hPct: number | null;
   ohlcvMaxHourlyDropPct: number | null;
+  closes24h: number[];
   topPoolDex: string | null;
   isToken2022: boolean;
   isRwaXStock: boolean;
@@ -615,6 +617,7 @@ export function evaluateTokenSafety(input: TokenAuditInput): TokenAuditVerdict {
     sellPressureRatio: input.sellPressureRatio,
     ohlcvVolatility24hPct: input.ohlcvVolatility24hPct ?? null,
     ohlcvMaxHourlyDropPct: input.ohlcvMaxHourlyDropPct ?? null,
+    closes24h: Array.isArray(input.closes24h) ? input.closes24h : [],
     topPoolDex: input.topPoolDex,
     isToken2022: Boolean(input.isToken2022),
     isRwaXStock,

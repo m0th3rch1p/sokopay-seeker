@@ -24,7 +24,7 @@ release:
         Powered by a zero-key Cloudflare CoinGecko Analyst proxy, direct Solana RPC Token-2022 extension inspection,
         Android system Share-Sheet integration (share any CA or solana: URI from X, Telegram, or WhatsApp), Mobile Wallet Adapter
         SPL USDC & Solana Memo settlement, offline receipt ledger, and on-chain $SKR / Seeker Genesis Token merchant perks.
-      new_in_version: Initial release for CoinGecko Long Tail Solana Mobile Hackathon.
+      new_in_version: v1.4.0 — Native 24h OHLCV SVG sparkline, verified 2-step MWA Jupiter Swap V2 + Solana Pay reference Soundbox checkout, Wallet Realized/Unrealized KES PnL, RFC 3986 deep links, and NFC NDEF support.
   files:
     - purpose: install
       uri: ../android/app/build/outputs/apk/release/app-release.apk

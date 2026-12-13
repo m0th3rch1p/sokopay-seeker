@@ -53,6 +53,7 @@ export interface TokenAuditResponse {
   sellPressureRatio: number | null
   ohlcvVolatility24hPct?: number | null
   ohlcvMaxHourlyDropPct?: number | null
+  closes24h?: number[]
   topPoolDex: string | null
   isToken2022?: boolean
   isRwaXStock?: boolean
@@ -143,6 +144,13 @@ export interface WalletOverviewResponse {
   holdingsCount: number
   holdings: WalletOverviewHolding[]
   pnl: Record<string, unknown> | null
+  pnlSummary?: {
+    realizedPnlUsd: number | null
+    unrealizedPnlUsd: number | null
+    totalPnlUsd: number | null
+    realizedPnlFiat: number | null
+    unrealizedPnlFiat: number | null
+  }
   seekerPerks: {
     hasSkr: boolean
     skrBalance: number

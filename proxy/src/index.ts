@@ -12,6 +12,7 @@ export interface Env {
   COINGECKO_PRO_BASE?: string;
   COINGECKO_PUBLIC_BASE?: string;
   GECKOTERMINAL_PUBLIC_BASE?: string;
+  JUPITER_API_KEY?: string;
   SOLANA_RPC_URL?: string;
   DEFAULT_FIAT?: string;
 }
@@ -48,13 +49,14 @@ function asNum(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-async function fetchJson(url: string, init?: RequestInit): Promise<any | null> {
+async function fetchJson(url: string, init?: RequestInit, timeoutMs = 4500): Promise<any | null> {
   try {
     const res = await fetch(url, {
       ...init,
+      signal: init?.signal ?? AbortSignal.timeout(timeoutMs),
       headers: {
         Accept: "application/json",
-        "User-Agent": "SokoPay-Seeker-Proxy/1.2",
+        "User-Agent": "SokoPay-Seeker-Proxy/1.4",
         ...(init?.headers || {}),
       },
     });
@@ -69,28 +71,64 @@ async function cgFetch(
   env: Env,
   proPath: string,
   publicFallbackUrl?: string,
+  cacheTtlSec = 30,
 ): Promise<{ data: any | null; endpoint: string; livePro: boolean }> {
   const proKey = (env.COINGECKO_PRO_API_KEY || "").trim();
   const proBase = env.COINGECKO_PRO_BASE || "https://pro-api.coingecko.com/api/v3";
+
+  // 30s Cloudflare edge cache protects Analyst API quota under public hackathon judge load
+  const cfCache: Cache | null =
+    typeof caches !== "undefined" && (caches as any)?.default ? ((caches as any).default as Cache) : null;
+  const cacheKeyUrl = `https://cg-edge-cache.sokopay.internal${proPath}${proKey ? "#pro" : "#pub"}`;
+  if (cfCache && cacheTtlSec > 0) {
+    try {
+      const hit = await cfCache.match(new Request(cacheKeyUrl));
+      if (hit) {
+        const cached = (await hit.json()) as { data: any; endpoint: string; livePro: boolean };
+        if (cached && cached.data !== null) return cached;
+      }
+    } catch {
+      // miss or non-CF runtime
+    }
+  }
+
+  let result: { data: any | null; endpoint: string; livePro: boolean } = {
+    data: null,
+    endpoint: proPath.split("?")[0],
+    livePro: Boolean(proKey),
+  };
 
   if (proKey) {
     const data = await fetchJson(`${proBase}${proPath}`, {
       headers: { "x-cg-pro-api-key": proKey },
     });
     if (data !== null) {
-      return { data, endpoint: `pro-api.coingecko.com/api/v3${proPath.split("?")[0]}`, livePro: true };
+      result = { data, endpoint: `pro-api.coingecko.com/api/v3${proPath.split("?")[0]}`, livePro: true };
     }
   }
 
-  if (publicFallbackUrl) {
+  if (result.data === null && publicFallbackUrl) {
     const data = await fetchJson(publicFallbackUrl);
     if (data !== null) {
       const cleanEp = publicFallbackUrl.replace(/^https?:\/\//, "").split("?")[0];
-      return { data, endpoint: cleanEp, livePro: false };
+      result = { data, endpoint: cleanEp, livePro: false };
     }
   }
 
-  return { data: null, endpoint: proPath.split("?")[0], livePro: Boolean(proKey) };
+  if (cfCache && cacheTtlSec > 0 && result.data !== null) {
+    try {
+      await cfCache.put(
+        new Request(cacheKeyUrl),
+        new Response(JSON.stringify(result), {
+          headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${cacheTtlSec}` },
+        }),
+      );
+    } catch {
+      // best effort
+    }
+  }
+
+  return result;
 }
 
 /**
@@ -273,7 +311,7 @@ export default {
       return json({
         ok: true,
         service: "sokopay-coingecko-proxy",
-        version: "1.3.0",
+        version: "1.4.0",
         mode: proConfigured ? "analyst_live" : "demo_fallback",
         seekerBonusConstants: {
           skrMint: SKR_TOKEN_MINT,
@@ -342,10 +380,11 @@ export default {
       const topPoolAddr: string | null = typeof topPool.address === "string" ? topPool.address : null;
       const topPoolDex = poolsList[0]?.relationships?.dex?.data?.id || null;
 
-      // Secondary CoinGecko endpoint: 24h Hourly OHLCV on top pool for dump-candle & volatility checks
+      // Secondary CoinGecko endpoint: 24h Hourly OHLCV on top pool for dump-candle, volatility & native SVG sparkline
       let ohlcvEndpoint: string | null = null;
       let ohlcvVolatility24hPct: number | null = null;
       let ohlcvMaxHourlyDropPct: number | null = null;
+      const closes24h: number[] = [];
       if (topPoolAddr && isValidSolanaAddress(topPoolAddr)) {
         const ohlcvRes = await cgFetch(
           env,
@@ -358,12 +397,15 @@ export default {
           let minLow = Infinity;
           let maxHigh = 0;
           let worstDrop = 0;
-          for (const candle of list) {
+          // CoinGecko returns newest-first; sort chronologically oldest -> newest for native SVG sparkline
+          const chrono = [...list].sort((a, b) => (asNum(a?.[0]) ?? 0) - (asNum(b?.[0]) ?? 0));
+          for (const candle of chrono) {
             // [timestamp, open, high, low, close, volume]
             const o = asNum(candle?.[1]);
             const h = asNum(candle?.[2]);
             const l = asNum(candle?.[3]);
             const c = asNum(candle?.[4]);
+            if (c !== null && c > 0) closes24h.push(c);
             if (l !== null && l > 0 && l < minLow) minLow = l;
             if (h !== null && h > maxHigh) maxHigh = h;
             if (o && o > 0 && c !== null) {
@@ -493,6 +535,7 @@ export default {
         sellPressureRatio,
         ohlcvVolatility24hPct,
         ohlcvMaxHourlyDropPct,
+        closes24h,
         topPoolDex,
         fiatCode: fiat,
         fiatPerUsd: fx.ratesPerUsd[fiat] ?? 1,
@@ -599,6 +642,13 @@ export default {
 
       const skrHolding = holdings.find((h) => h.isSkr) || null;
       const totalUsd = parsed.totalUsd ?? holdings.reduce((acc, h) => acc + (h.valueUsd ?? 0), 0);
+      const rawPnlObj = pnlRes.data?.data?.attributes || pnlRes.data?.data || pnlRes.data || null;
+      const realizedPnlUsd = asNum(rawPnlObj?.total_realized_pnl_usd ?? rawPnlObj?.realized_pnl_usd);
+      const unrealizedPnlUsd = asNum(rawPnlObj?.total_unrealized_pnl_usd ?? rawPnlObj?.unrealized_pnl_usd);
+      const totalPnlUsd =
+        realizedPnlUsd !== null || unrealizedPnlUsd !== null
+          ? Math.round(((realizedPnlUsd ?? 0) + (unrealizedPnlUsd ?? 0)) * 100) / 100
+          : null;
 
       return json(
         {
@@ -610,6 +660,13 @@ export default {
           holdingsCount: holdings.length,
           holdings: holdings.slice(0, 25),
           pnl: pnlRes.data?.data || pnlRes.data || null,
+          pnlSummary: {
+            realizedPnlUsd: realizedPnlUsd !== null ? Math.round(realizedPnlUsd * 100) / 100 : null,
+            unrealizedPnlUsd: unrealizedPnlUsd !== null ? Math.round(unrealizedPnlUsd * 100) / 100 : null,
+            totalPnlUsd,
+            realizedPnlFiat: realizedPnlUsd !== null ? Math.round(realizedPnlUsd * fiatPerUsd * 100) / 100 : null,
+            unrealizedPnlFiat: unrealizedPnlUsd !== null ? Math.round(unrealizedPnlUsd * fiatPerUsd * 100) / 100 : null,
+          },
           seekerPerks: {
             hasSkr: Boolean(skrHolding && skrHolding.balance > 0),
             skrBalance: skrHolding?.balance ?? 0,
@@ -699,7 +756,11 @@ export default {
       if (taker && isValidSolanaAddress(taker)) {
         jupQs.set("taker", taker);
       }
-      const jup = await fetchJson(`https://api.jup.ag/swap/v2/order?${jupQs.toString()}`);
+      const jupHeaders: Record<string, string> = {};
+      if ((env.JUPITER_API_KEY || "").trim()) {
+        jupHeaders["x-api-key"] = (env.JUPITER_API_KEY || "").trim();
+      }
+      const jup = await fetchJson(`https://api.jup.ag/swap/v2/order?${jupQs.toString()}`, { headers: jupHeaders });
       if (!jup || !jup.outAmount) {
         return json({ error: "No Jupiter Swap V2 route available for this token/amount" }, 502, 0);
       }
