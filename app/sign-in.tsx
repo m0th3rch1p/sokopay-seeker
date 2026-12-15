@@ -10,7 +10,7 @@ import { showError } from '@/utils/show-error'
 export default function SignIn() {
   const { signIn, enterGuestMode } = useAuth()
   const [isSigningIn, setIsSigningIn] = useState(false)
-  const [proxyMode, setProxyMode] = useState<'analyst_live' | 'demo_fallback' | undefined>('analyst_live')
+  const [proxyMode, setProxyMode] = useState<'analyst_live' | 'demo_fallback' | undefined>()
 
   useEffect(() => {
     let active = true

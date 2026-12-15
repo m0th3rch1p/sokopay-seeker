@@ -6,7 +6,8 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["@cloudflare/workers-types"]
+    "allowImportingTsExtensions": true,
+    "types": ["@cloudflare/workers-types", "node"]
   },
   "include": ["src/**/*.ts", "test/**/*.ts"]
 }

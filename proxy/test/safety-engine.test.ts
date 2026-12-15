@@ -4,6 +4,8 @@ import {
   evaluateTokenSafety,
   evaluateWalletPaymentRoutes,
   isValidSolanaAddress,
+  parseAuthorityFlag,
+  XSTOCKS_MINT_AUTHORITY,
 } from "../src/safety-engine.ts";
 
 describe("SokoPay safety engine & wallet payment router", () => {
@@ -39,9 +41,9 @@ describe("SokoPay safety engine & wallet payment router", () => {
     assert.ok(res.checks.some((c) => c.id === "ohlcv_vol" && c.status === "FAIL"));
   });
 
-  it("recognizes Token-2022 xStocks RWA ScaledUiAmountConfig cleanly", () => {
-    const res = evaluateTokenSafety({
-      mint: "XsDoVfqeBukxuZHWhdvWHBhgEHjGNst4MLodqsJHzoB",
+  it("rates an xStock CAUTION as issuer-controlled, and never trusts the name alone", () => {
+    const xStock = {
+      mint: "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh",
       symbol: "NVDAx",
       name: "NVIDIA xStock",
       priceUsd: 140.5,
@@ -50,25 +52,103 @@ describe("SokoPay safety engine & wallet payment router", () => {
       fdvUsd: 25_000_000,
       volume24hUsd: 900_000,
       gtScore: 86,
-      mintAuthorityActive: false,
-      freezeAuthorityActive: false,
+      mintAuthorityActive: true,
+      freezeAuthorityActive: true,
+      mintAuthority: XSTOCKS_MINT_AUTHORITY,
       isToken2022: true,
       scaledUiAmountMultiplier: 1.0,
-      permanentDelegateActive: false,
-      top10HolderPct: 24,
-      poolVaultsExcludedCount: 2,
+      permanentDelegateActive: true,
+      top10HolderPct: 68.5,
       oldestPoolAgeHours: 800,
       sellPressureRatio: 0.48,
-      ohlcvVolatility24hPct: 3.1,
-      ohlcvMaxHourlyDropPct: -0.9,
       topPoolDex: "orca",
       fiatCode: "kes",
       fiatPerUsd: 130.16,
       paymentAmountFiat: 2500,
+    };
+    const real = evaluateTokenSafety(xStock);
+    assert.equal(real.verdict, "CAUTION");
+    assert.equal(real.isRwaXStock, true);
+    assert.match(real.summary, /issuer-controlled/);
+
+    const fake = evaluateTokenSafety({
+      ...xStock,
+      mintAuthority: "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
     });
-    assert.equal(res.verdict, "SAFE");
-    assert.equal(res.isRwaXStock, true);
-    assert.equal(res.poolVaultsExcludedCount, 2);
+    assert.equal(fake.verdict, "DANGER");
+    assert.equal(fake.isRwaXStock, false);
+  });
+
+  it("never says SAFE when the authority check could not run", () => {
+    const token = {
+      mint: "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+      symbol: "JUP",
+      name: "Jupiter",
+      priceUsd: 0.9,
+      priceChange24hPct: 1,
+      liquidityUsd: 3_000_000,
+      fdvUsd: 1_000_000_000,
+      volume24hUsd: 900_000,
+      gtScore: 90,
+      mintAuthorityActive: null,
+      freezeAuthorityActive: null,
+      top10HolderPct: 30,
+      oldestPoolAgeHours: 20_000,
+      sellPressureRatio: 0.5,
+      topPoolDex: "meteora",
+      fiatCode: "kes",
+      fiatPerUsd: 130.16,
+      paymentAmountFiat: 250,
+    };
+    const unknown = evaluateTokenSafety(token);
+    assert.equal(unknown.verdict, "CAUTION");
+    assert.ok(unknown.score < 78);
+    assert.match(unknown.summary, /Could not verify Mint & Freeze Authority/);
+
+    const verified = evaluateTokenSafety({
+      ...token,
+      mintAuthorityActive: false,
+      freezeAuthorityActive: false,
+    });
+    assert.equal(verified.verdict, "SAFE");
+    assert.match(verified.summary, /passed 7 of 7 checks/);
+  });
+
+  it("reads CoinGecko authority flags and treats anything else as unknown", () => {
+    assert.equal(parseAuthorityFlag("yes"), true);
+    assert.equal(parseAuthorityFlag("no"), false);
+    assert.equal(parseAuthorityFlag(undefined), null);
+  });
+
+  it("blocks a token that only calls itself USDC, and pays native SOL through its real mint", () => {
+    const holding = { name: "", balance: 100, reserveUsd: 5_000_000 };
+    const routed = evaluateWalletPaymentRoutes({
+      amountFiat: 250,
+      fiatPerUsd: 130,
+      holdings: [
+        // Seen live: this token was recommended as USDC
+        {
+          ...holding,
+          mint: "Au6WKWkLR8t8HebQBCZBEauqNLi4uhTxcRQQqtpQFnaS",
+          symbol: "USDC",
+          priceUsd: 0.64,
+          valueUsd: 64,
+          decimals: 6,
+        },
+        {
+          ...holding,
+          mint: "11111111111111111111111111111111",
+          symbol: "SOL",
+          priceUsd: 55,
+          valueUsd: 5500,
+          decimals: 9,
+        },
+      ],
+    });
+    assert.equal(routed.recommendedMint, "So11111111111111111111111111111111111111112");
+    const fake = routed.routes.find((r) => r.symbol === "USDC");
+    assert.equal(fake?.settlementKind, "BLOCKED_ILLIQUID");
+    assert.match(fake?.reason ?? "", /calls itself USDC but is a different token/);
   });
 
   it("ranks wallet holdings to pick 0%-slippage USDC over volatile SPL & blocks illiquid dust", () => {

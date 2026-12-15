@@ -81,9 +81,7 @@ test('parses raw SPL mint addresses and shared Pump.fun / DexScreener URLs from 
   assert.equal(rawMint.kind, 'token_mint')
   assert.equal(rawMint.mint, SKR_TOKEN_MINT)
 
-  const dexUrl = parseScannedPayload(
-    'https://dexscreener.com/solana/JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN',
-  )
+  const dexUrl = parseScannedPayload('https://dexscreener.com/solana/JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN')
   assert.equal(dexUrl.kind, 'token_mint')
   assert.equal(dexUrl.mint, 'JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN')
   assert.equal(dexUrl.extractedFromShare, true)

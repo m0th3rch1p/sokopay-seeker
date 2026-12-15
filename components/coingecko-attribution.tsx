@@ -13,7 +13,8 @@ export function CoinGeckoAttribution({
 }) {
   const isFallback = mode === 'demo_fallback'
   const dotColor = isFallback ? '#8DC63F' : '#10B981'
-  const statusLabel = isFallback ? 'Public Fallback' : 'Analyst Proxy'
+  // Say nothing about the data source until a response has told us what it was
+  const statusLabel = mode ? (isFallback ? 'Public Fallback' : 'Analyst Proxy') : null
 
   if (compact) {
     return (
@@ -22,9 +23,7 @@ export function CoinGeckoAttribution({
         style={styles.compactContainer}
       >
         <View style={[styles.compactDot, { backgroundColor: dotColor }]} />
-        <Text style={styles.compactText}>
-          Data by CoinGecko API ({statusLabel}) ↗
-        </Text>
+        <Text style={styles.compactText}>Data by CoinGecko API{statusLabel ? ` (${statusLabel})` : ''} ↗</Text>
       </Pressable>
     )
   }
@@ -39,7 +38,7 @@ export function CoinGeckoAttribution({
         <Text style={styles.text}>Data provided by CoinGecko API</Text>
       </View>
       <Text style={styles.meta}>
-        {statusLabel}
+        {statusLabel ?? 'Loading'}
         {endpointsCount ? ` · ${endpointsCount} live endpoints` : ''} · coingecko.com ↗
       </Text>
     </Pressable>

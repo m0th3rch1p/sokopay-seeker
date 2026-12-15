@@ -1,7 +1,10 @@
+import { QuoteError, quoteCheckout } from "./checkout-quote.ts";
+import { isSupportedFiat, parseRatesPerUsd, SUPPORTED_FIATS } from "./rates.ts";
 import {
   evaluateTokenSafety,
   evaluateWalletPaymentRoutes,
   isValidSolanaAddress,
+  parseAuthorityFlag,
   SKR_TOKEN_MINT,
   SEEKER_GENESIS_GROUP,
   WalletHoldingInput,
@@ -29,7 +32,6 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
-const SUPPORTED_FIATS = new Set(["kes", "usd", "ngn", "ugx", "tzs", "eur", "gbp"]);
 const TOKEN_2022_PROGRAM = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
 function json(data: unknown, status = 200, cacheSeconds = 20): Response {
@@ -42,6 +44,23 @@ function json(data: unknown, status = 200, cacheSeconds = 20): Response {
     },
   });
 }
+
+const unsupportedFiat = (code: string) =>
+  json(
+    {
+      error: `CoinGecko has no ${code.slice(0, 8).toUpperCase()} rate. Supported: ${SUPPORTED_FIATS.join(", ")}`,
+    },
+    400,
+    0,
+  );
+const rateUnavailable = (code: string) =>
+  json(
+    {
+      error: `${code.toUpperCase()} rate unavailable from CoinGecko. Try again shortly`,
+    },
+    503,
+    0,
+  );
 
 function asNum(v: unknown): number | null {
   if (v === null || v === undefined || v === "") return null;
@@ -84,7 +103,11 @@ async function cgFetch(
     try {
       const hit = await cfCache.match(new Request(cacheKeyUrl));
       if (hit) {
-        const cached = (await hit.json()) as { data: any; endpoint: string; livePro: boolean };
+        const cached = (await hit.json()) as {
+          data: any;
+          endpoint: string;
+          livePro: boolean;
+        };
         if (cached && cached.data !== null) return cached;
       }
     } catch {
@@ -103,7 +126,11 @@ async function cgFetch(
       headers: { "x-cg-pro-api-key": proKey },
     });
     if (data !== null) {
-      result = { data, endpoint: `pro-api.coingecko.com/api/v3${proPath.split("?")[0]}`, livePro: true };
+      result = {
+        data,
+        endpoint: `pro-api.coingecko.com/api/v3${proPath.split("?")[0]}`,
+        livePro: true,
+      };
     }
   }
 
@@ -120,7 +147,10 @@ async function cgFetch(
       await cfCache.put(
         new Request(cacheKeyUrl),
         new Response(JSON.stringify(result), {
-          headers: { "Content-Type": "application/json", "Cache-Control": `public, max-age=${cacheTtlSec}` },
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": `public, max-age=${cacheTtlSec}`,
+          },
         }),
       );
     } catch {
@@ -161,6 +191,7 @@ async function rpcInspectMint(mint: string, rpcUrl: string) {
     return {
       ok: false,
       isToken2022: false,
+      mintAuthority: null as string | null,
       mintAuthorityActive: null as boolean | null,
       freezeAuthorityActive: null as boolean | null,
       permanentDelegateActive: null as boolean | null,
@@ -182,8 +213,7 @@ async function rpcInspectMint(mint: string, rpcUrl: string) {
     }
     if (ext?.extension === "transferFeeConfig") {
       const bps = asNum(
-        ext?.state?.newerTransferFee?.transferFeeBasisPoints ??
-          ext?.state?.olderTransferFee?.transferFeeBasisPoints,
+        ext?.state?.newerTransferFee?.transferFeeBasisPoints ?? ext?.state?.olderTransferFee?.transferFeeBasisPoints,
       );
       if (bps !== null) transferFeeBps = bps;
     }
@@ -196,6 +226,7 @@ async function rpcInspectMint(mint: string, rpcUrl: string) {
   return {
     ok: true,
     isToken2022,
+    mintAuthority: typeof info.mintAuthority === "string" ? info.mintAuthority : null,
     mintAuthorityActive: typeof info.mintAuthority === "string" && info.mintAuthority.length > 0,
     freezeAuthorityActive: typeof info.freezeAuthority === "string" && info.freezeAuthority.length > 0,
     permanentDelegateActive,
@@ -212,12 +243,11 @@ async function getFiatRates(env: Env): Promise<{
   mode: "analyst_live" | "demo_fallback";
   endpoint: string;
 }> {
-  const currencies = "usd,kes,ngn,ugx,tzs,eur,gbp";
+  const currencies = SUPPORTED_FIATS.join(",");
   const path = `/simple/price?ids=usd-coin,solana&vs_currencies=${currencies}&include_24hr_change=true`;
   const pubBase = env.COINGECKO_PUBLIC_BASE || "https://api.coingecko.com/api/v3";
   const { data, endpoint, livePro } = await cgFetch(env, path, `${pubBase}${path}`);
 
-  const usdc = data?.["usd-coin"] || {};
   const sol = data?.["solana"] || {};
 
   let solUsd = asNum(sol.usd);
@@ -226,9 +256,7 @@ async function getFiatRates(env: Env): Promise<{
 
   if (solUsd === null) {
     const gtBase = env.GECKOTERMINAL_PUBLIC_BASE || "https://api.geckoterminal.com/api/v2";
-    const gtSol = await fetchJson(
-      `${gtBase}/networks/solana/tokens/So11111111111111111111111111111111111111112`,
-    );
+    const gtSol = await fetchJson(`${gtBase}/networks/solana/tokens/So11111111111111111111111111111111111111112`);
     const attr = gtSol?.data?.attributes || {};
     solUsd = asNum(attr.price_usd);
     if (solUsd !== null) {
@@ -236,15 +264,7 @@ async function getFiatRates(env: Env): Promise<{
     }
   }
 
-  const ratesPerUsd: Record<string, number> = {
-    usd: 1,
-    kes: asNum(usdc.kes) ?? 130.16,
-    ngn: asNum(usdc.ngn) ?? 1550,
-    ugx: asNum(usdc.ugx) ?? 3680,
-    tzs: asNum(usdc.tzs) ?? 2650,
-    eur: asNum(usdc.eur) ?? 0.95,
-    gbp: asNum(usdc.gbp) ?? 0.79,
-  };
+  const ratesPerUsd = parseRatesPerUsd(data?.["usd-coin"]);
 
   return {
     ratesPerUsd,
@@ -268,9 +288,7 @@ function parseWalletBalances(rawPayload: any): {
 
   const holdings: WalletHoldingInput[] = rawBalances.map((item: any) => {
     const attr = item?.attributes || item || {};
-    const mint = String(
-      attr.token_address || attr.contract_address || attr.mint_address || attr.address || "",
-    );
+    const mint = String(attr.token_address || attr.contract_address || attr.mint_address || attr.address || "");
     const decimals = asNum(attr.decimals);
     const parsedBal = asNum(attr.balance ?? attr.amount);
     const rawBal = asNum(attr.balance_raw);
@@ -325,9 +343,11 @@ export default {
     // 2. Live FX & SOL Rates (/v1/fx?fiat=kes)
     if (pathname === "/v1/fx") {
       const fiatParam = (url.searchParams.get("fiat") || env.DEFAULT_FIAT || "kes").toLowerCase();
-      const fiat = SUPPORTED_FIATS.has(fiatParam) ? fiatParam : "kes";
+      const fiat = fiatParam;
+      if (!isSupportedFiat(fiat)) return unsupportedFiat(fiat);
       const fx = await getFiatRates(env);
-      const fiatPerUsd = fx.ratesPerUsd[fiat] ?? 1;
+      const fiatPerUsd = fx.ratesPerUsd[fiat];
+      if (!fiatPerUsd) return rateUnavailable(fiat);
 
       return json(
         {
@@ -356,7 +376,8 @@ export default {
       }
 
       const fiatParam = (url.searchParams.get("fiat") || env.DEFAULT_FIAT || "kes").toLowerCase();
-      const fiat = SUPPORTED_FIATS.has(fiatParam) ? fiatParam : "kes";
+      const fiat = fiatParam;
+      if (!isSupportedFiat(fiat)) return unsupportedFiat(fiat);
       const amountFiat = asNum(url.searchParams.get("amountFiat"));
 
       const [fx, tokenRes, infoRes, poolsRes, holdersRes, tradesRes, rpcMint] = await Promise.all([
@@ -372,6 +393,8 @@ export default {
         cgFetch(env, `/onchain/networks/solana/tokens/${mint}/trades`),
         rpcInspectMint(mint, rpcUrl),
       ]);
+
+      if (!fx.ratesPerUsd[fiat]) return rateUnavailable(fiat);
 
       const tokAttr = tokenRes.data?.data?.attributes || {};
       const infoAttr = infoRes.data?.data?.attributes || {};
@@ -441,9 +464,7 @@ export default {
 
       let liquidityUsd = asNum(tokAttr.total_reserve_in_usd);
       if (liquidityUsd === null && poolsList.length > 0) {
-        const sum = poolsList
-          .slice(0, 5)
-          .reduce((acc, p) => acc + (asNum(p?.attributes?.reserve_in_usd) ?? 0), 0);
+        const sum = poolsList.slice(0, 5).reduce((acc, p) => acc + (asNum(p?.attributes?.reserve_in_usd) ?? 0), 0);
         liquidityUsd = sum > 0 ? sum : null;
       }
 
@@ -494,20 +515,9 @@ export default {
         if (buys + sells > 0) sellPressureRatio = Math.round((sells / (buys + sells)) * 1000) / 1000;
       }
 
-      // Prefer ground-truth Solana RPC mint inspection; fall back to CoinGecko GT flags
-      const secDetails = infoAttr?.gt_score_details || {};
-      const cgMintActive =
-        typeof infoAttr?.is_mintable === "boolean"
-          ? infoAttr.is_mintable
-          : typeof secDetails?.mint_authority === "boolean"
-            ? secDetails.mint_authority
-            : null;
-      const cgFreezeActive =
-        typeof infoAttr?.is_freezable === "boolean"
-          ? infoAttr.is_freezable
-          : typeof secDetails?.freeze_authority === "boolean"
-            ? secDetails.freeze_authority
-            : null;
+      // Prefer Solana RPC for mint authorities; fall back to CoinGecko's token info ("yes" / "no")
+      const cgMintActive = parseAuthorityFlag(infoAttr.mint_authority);
+      const cgFreezeActive = parseAuthorityFlag(infoAttr.freeze_authority);
 
       const mintAuthorityActive = rpcMint.ok ? rpcMint.mintAuthorityActive : cgMintActive;
       const freezeAuthorityActive = rpcMint.ok ? rpcMint.freezeAuthorityActive : cgFreezeActive;
@@ -529,6 +539,7 @@ export default {
         transferFeeBps: rpcMint.ok ? rpcMint.transferFeeBps : null,
         scaledUiAmountMultiplier: rpcMint.ok ? rpcMint.scaledUiAmountMultiplier : null,
         isToken2022: rpcMint.isToken2022,
+        mintAuthority: rpcMint.mintAuthority,
         top10HolderPct,
         poolVaultsExcludedCount,
         oldestPoolAgeHours,
@@ -538,7 +549,7 @@ export default {
         closes24h,
         topPoolDex,
         fiatCode: fiat,
-        fiatPerUsd: fx.ratesPerUsd[fiat] ?? 1,
+        fiatPerUsd: fx.ratesPerUsd[fiat],
         paymentAmountFiat: amountFiat,
       });
 
@@ -574,15 +585,18 @@ export default {
         return json({ error: "Invalid Solana wallet address" }, 400, 0);
       }
       const fiatParam = (url.searchParams.get("fiat") || env.DEFAULT_FIAT || "kes").toLowerCase();
-      const fiat = SUPPORTED_FIATS.has(fiatParam) ? fiatParam : "kes";
-      const amountFiat = asNum(url.searchParams.get("amountFiat")) ?? 2500;
+      const fiat = fiatParam;
+      if (!isSupportedFiat(fiat)) return unsupportedFiat(fiat);
+      const amountFiat = asNum(url.searchParams.get("amountFiat"));
+      if (amountFiat === null || amountFiat <= 0) return json({ error: "amountFiat is required" }, 400, 0);
 
       const [fx, balancesRes] = await Promise.all([
         getFiatRates(env),
         cgFetch(env, `/onchain/wallets/${address}/balances?networks=solana&per_page=50`),
       ]);
 
-      const fiatPerUsd = fx.ratesPerUsd[fiat] ?? 1;
+      const fiatPerUsd = fx.ratesPerUsd[fiat];
+      if (!fiatPerUsd) return rateUnavailable(fiat);
       const parsed = parseWalletBalances(balancesRes.data);
       const routing = evaluateWalletPaymentRoutes({
         holdings: parsed.holdings,
@@ -618,7 +632,8 @@ export default {
         return json({ error: "Invalid Solana wallet address" }, 400, 0);
       }
       const fiatParam = (url.searchParams.get("fiat") || env.DEFAULT_FIAT || "kes").toLowerCase();
-      const fiat = SUPPORTED_FIATS.has(fiatParam) ? fiatParam : "kes";
+      const fiat = fiatParam;
+      if (!isSupportedFiat(fiat)) return unsupportedFiat(fiat);
 
       const [fx, balancesRes, pnlRes] = await Promise.all([
         getFiatRates(env),
@@ -626,7 +641,8 @@ export default {
         cgFetch(env, `/onchain/wallets/${address}/pnl?networks=solana`),
       ]);
 
-      const fiatPerUsd = fx.ratesPerUsd[fiat] ?? 1;
+      const fiatPerUsd = fx.ratesPerUsd[fiat];
+      if (!fiatPerUsd) return rateUnavailable(fiat);
       const parsed = parseWalletBalances(balancesRes.data);
       const holdings = parsed.holdings.map((h) => ({
         mint: h.mint,
@@ -690,7 +706,8 @@ export default {
     // 6. Discover Top Liquid Long-Tail Solana Pools (Megafilter) (/v1/discover)
     if (pathname === "/v1/discover") {
       const fiatParam = (url.searchParams.get("fiat") || env.DEFAULT_FIAT || "kes").toLowerCase();
-      const fiat = SUPPORTED_FIATS.has(fiatParam) ? fiatParam : "kes";
+      const fiat = fiatParam;
+      if (!isSupportedFiat(fiat)) return unsupportedFiat(fiat);
 
       const [fx, megaRes] = await Promise.all([
         getFiatRates(env),
@@ -701,7 +718,8 @@ export default {
         ),
       ]);
 
-      const fiatPerUsd = fx.ratesPerUsd[fiat] ?? 1;
+      const fiatPerUsd = fx.ratesPerUsd[fiat];
+      if (!fiatPerUsd) return rateUnavailable(fiat);
       const pools: any[] = Array.isArray(megaRes.data?.data) ? megaRes.data.data : [];
 
       const items = pools
@@ -760,7 +778,9 @@ export default {
       if ((env.JUPITER_API_KEY || "").trim()) {
         jupHeaders["x-api-key"] = (env.JUPITER_API_KEY || "").trim();
       }
-      const jup = await fetchJson(`https://api.jup.ag/swap/v2/order?${jupQs.toString()}`, { headers: jupHeaders });
+      const jup = await fetchJson(`https://api.jup.ag/swap/v2/order?${jupQs.toString()}`, {
+        headers: jupHeaders,
+      });
       if (!jup || !jup.outAmount) {
         return json({ error: "No Jupiter Swap V2 route available for this token/amount" }, 502, 0);
       }
@@ -781,6 +801,31 @@ export default {
         200,
         5,
       );
+    }
+
+    // 6c. Swap quote for a one-approval checkout (/v1/checkout-quote?inputMint=&billRaw=&taker=)
+    if (pathname === "/v1/checkout-quote") {
+      try {
+        const quote = await quoteCheckout({
+          inputMint: (url.searchParams.get("inputMint") || "").trim(),
+          billRaw: (url.searchParams.get("billRaw") || "").trim(),
+          taker: (url.searchParams.get("taker") || "").trim(),
+          maxAccounts: url.searchParams.get("maxAccounts") || undefined,
+          apiKey: (env.JUPITER_API_KEY || "").trim(),
+        });
+        return json(
+          {
+            ...quote,
+            source: "api.jup.ag/swap/v2/build",
+            timestamp: new Date().toISOString(),
+          },
+          200,
+          0,
+        );
+      } catch (err) {
+        if (err instanceof QuoteError) return json({ error: err.message }, err.status, 0);
+        return json({ error: "Could not reach Jupiter. Try again" }, 502, 0);
+      }
     }
 
     return json({ error: "Not found" }, 404, 0);

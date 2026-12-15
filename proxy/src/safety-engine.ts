@@ -24,6 +24,7 @@ export interface TokenAuditInput {
   transferFeeBps?: number | null;
   scaledUiAmountMultiplier?: number | null;
   isToken2022?: boolean;
+  mintAuthority?: string | null;
   top10HolderPct: number | null;
   poolVaultsExcludedCount?: number;
   oldestPoolAgeHours: number | null;
@@ -89,6 +90,8 @@ export interface PaymentRouteCandidate {
   mint: string;
   symbol: string;
   name: string;
+  decimals: number | null;
+  priceUsd: number | null;
   balance: number;
   valueUsd: number;
   valueFiat: number;
@@ -105,9 +108,9 @@ export const KNOWN_VERIFIED_STABLES_AND_MAJORS = new Set<string>([
   "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", // Devnet USDC
   "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // Mainnet USDT
   "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo", // PYUSD (Token-2022 regulated)
-  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA",  // USDS
-  "So11111111111111111111111111111111111111112",  // Wrapped SOL
-  "SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3",  // Solana Mobile $SKR
+  "USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA", // USDS
+  "So11111111111111111111111111111111111111112", // Wrapped SOL
+  "SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3", // Solana Mobile $SKR
 ]);
 
 export const USDC_MINTS = new Set<string>([
@@ -126,6 +129,17 @@ export const STABLECOIN_MINTS = new Set<string>([
 export const WSOL_MINT = "So11111111111111111111111111111111111111112";
 export const SKR_TOKEN_MINT = "SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3";
 export const SEEKER_GENESIS_GROUP = "GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te";
+
+/** How CoinGecko's wallet API identifies native SOL */
+const NATIVE_SOL_MINT = "11111111111111111111111111111111";
+/** Mint authority shared by xStocks tokens. Names and symbols can be copied; this cannot. */
+export const XSTOCKS_MINT_AUTHORITY = "7pt9tkctJPK7PPNQJ77GKg8ZffSF6QxoMiCFYHxrtaCj";
+const TRUSTED_SYMBOLS = new Set(["USDC", "USDT", "PYUSD", "USDS", "SOL", "WSOL", "SKR"]);
+
+/** CoinGecko token info reports mint and freeze authority as "yes" or "no". Anything else is unknown. */
+export function parseAuthorityFlag(value: unknown): boolean | null {
+  return value === "yes" ? true : value === "no" ? false : null;
+}
 
 export function isValidSolanaAddress(value: string): boolean {
   return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value.trim());
@@ -151,13 +165,16 @@ export function evaluateWalletPaymentRoutes(params: {
   recommendedMint: string | null;
   routes: PaymentRouteCandidate[];
 } {
-  const amountUsd =
-    params.fiatPerUsd > 0 ? Math.round((params.amountFiat / params.fiatPerUsd) * 10000) / 10000 : 0;
+  const amountUsd = params.fiatPerUsd > 0 ? Math.round((params.amountFiat / params.fiatPerUsd) * 10000) / 10000 : 0;
 
   const scored: (PaymentRouteCandidate & { rankScore: number })[] = [];
 
+  const isNativeSol = (mint: string) => mint === "" || mint === NATIVE_SOL_MINT;
+  const hasNativeSol = params.holdings.some((h) => isNativeSol(h.mint) && h.balance > 0);
+
   for (const h of params.holdings) {
     if (!h.balance || h.balance <= 0) continue;
+    if (h.mint === WSOL_MINT && hasNativeSol) continue; // listed once, as SOL
     const valUsd = h.valueUsd ?? (h.priceUsd ? h.balance * h.priceUsd : 0);
     if (valUsd < 0.05) continue;
 
@@ -168,16 +185,23 @@ export function evaluateWalletPaymentRoutes(params: {
         : null;
     const canCoverBill = amountUsd > 0 ? valUsd >= amountUsd * 0.995 : true;
 
-    const isUsdc = USDC_MINTS.has(h.mint) || h.symbol === "USDC";
-    const isStable = STABLECOIN_MINTS.has(h.mint) || ["USDC", "USDT", "PYUSD", "USDS"].includes(h.symbol);
-    const isSol = h.mint === WSOL_MINT || h.symbol === "SOL" || h.mint === "";
+    // Identify tokens by mint address only. Anyone can create a token called USDC.
+    const isUsdc = USDC_MINTS.has(h.mint);
+    const isStable = STABLECOIN_MINTS.has(h.mint);
+    const isSol = h.mint === WSOL_MINT || isNativeSol(h.mint);
+    const isLookalike =
+      !isStable && !isSol && h.mint !== SKR_TOKEN_MINT && TRUSTED_SYMBOLS.has(h.symbol.trim().toUpperCase());
 
     let settlementKind: PaymentRouteCandidate["settlementKind"] = "SWAP_TO_USDC";
     let estSlip: number | null = isStable ? 0.0 : isSol ? 0.05 : estimateSlippagePct(amountUsd || 10, h.reserveUsd);
     let rankScore = 0;
     let reason = "";
 
-    if (isUsdc) {
+    if (isLookalike) {
+      settlementKind = "BLOCKED_ILLIQUID";
+      rankScore = -200;
+      reason = `Blocked: calls itself ${h.symbol} but is a different token`;
+    } else if (isUsdc) {
       settlementKind = "DIRECT_USDC";
       estSlip = 0;
       rankScore = canCoverBill ? 1000 : 400;
@@ -185,18 +209,19 @@ export function evaluateWalletPaymentRoutes(params: {
         ? "Direct 1:1 SPL USDC transfer — 0% swap slippage"
         : `Holds $${valUsd.toFixed(2)} USDC (below $${amountUsd.toFixed(2)} bill)`;
     } else if (isStable) {
-      settlementKind = "DIRECT_STABLE";
+      // The merchant is always paid in USDC, so other stablecoins are swapped too
+      settlementKind = "SWAP_TO_USDC";
       estSlip = 0.02;
       rankScore = canCoverBill ? 920 : 350;
       reason = canCoverBill
-        ? `Direct stablecoin settlement (${h.symbol}) — ~0.02% spread`
+        ? `${h.symbol} swapped to USDC (~0.02% spread)`
         : `Holds $${valUsd.toFixed(2)} ${h.symbol} (insufficient for bill)`;
     } else if (isSol) {
       settlementKind = "INSTANT_SOL";
       estSlip = 0.05;
       rankScore = canCoverBill ? 850 : 320;
       reason = canCoverBill
-        ? "Deepest Solana liquidity — instant native SOL / USDC route (~0.05% impact)"
+        ? "SOL swapped to USDC (~0.05% impact)"
         : `Holds ${h.balance.toFixed(4)} SOL (~$${valUsd.toFixed(2)})`;
     } else if ((h.reserveUsd !== null && h.reserveUsd < 25_000) || (estSlip !== null && estSlip > 4.0)) {
       settlementKind = "BLOCKED_ILLIQUID";
@@ -214,9 +239,11 @@ export function evaluateWalletPaymentRoutes(params: {
     }
 
     scored.push({
-      mint: h.mint || WSOL_MINT,
+      mint: isSol ? WSOL_MINT : h.mint,
       symbol: h.symbol,
       name: h.name,
+      decimals: isSol ? 9 : h.decimals,
+      priceUsd: h.priceUsd,
       balance: Math.round(h.balance * 1_000_000) / 1_000_000,
       valueUsd: Math.round(valUsd * 100) / 100,
       valueFiat: valFiat,
@@ -243,9 +270,7 @@ export function evaluateWalletPaymentRoutes(params: {
 
 export function evaluateTokenSafety(input: TokenAuditInput): TokenAuditVerdict {
   const isVerifiedMajor = KNOWN_VERIFIED_STABLES_AND_MAJORS.has(input.mint);
-  const isRwaXStock =
-    (input.scaledUiAmountMultiplier !== null && input.scaledUiAmountMultiplier !== undefined) ||
-    /x$/i.test(input.symbol) && input.name.toLowerCase().includes("xstock");
+  const isRwaXStock = input.mintAuthority === XSTOCKS_MINT_AUTHORITY;
   const checks: SafetyCheckItem[] = [];
   let penalty = 0;
   let hardFail = false;
@@ -343,9 +368,7 @@ export function evaluateTokenSafety(input: TokenAuditInput): TokenAuditVerdict {
       id: "authorities",
       label: "Mint & Freeze Authority",
       status: isVerifiedMajor ? "PASS" : "UNKNOWN",
-      detail: isVerifiedMajor
-        ? "Verified institutional/core Solana mint"
-        : "Authority flags n/a (RPC timeout)",
+      detail: isVerifiedMajor ? "Verified institutional/core Solana mint" : "Could not read mint and freeze authority",
     });
   } else if (isVerifiedMajor) {
     checks.push({
@@ -354,6 +377,14 @@ export function evaluateTokenSafety(input: TokenAuditInput): TokenAuditVerdict {
       status: "PASS",
       detail: `Regulated issuer / core Solana asset${authSuffix}`,
     });
+  } else if (isRwaXStock) {
+    checks.push({
+      id: "authorities",
+      label: "Mint & Freeze Authority",
+      status: "WARN",
+      detail: "Issuer-controlled: the xStocks issuer can mint, freeze or move these tokens",
+    });
+    penalty += 15;
   } else if (input.mintAuthorityActive || input.freezeAuthorityActive) {
     const flags = [
       input.mintAuthorityActive ? "Mint active" : null,
@@ -378,7 +409,12 @@ export function evaluateTokenSafety(input: TokenAuditInput): TokenAuditVerdict {
 
   // Check C2: Token-2022 Extensions (Permanent Delegate / Transfer Tax Rug / xStocks RWA)
   if (input.isToken2022) {
-    if (input.transferFeeBps !== null && input.transferFeeBps !== undefined && input.transferFeeBps > 500 && !isVerifiedMajor) {
+    if (
+      input.transferFeeBps !== null &&
+      input.transferFeeBps !== undefined &&
+      input.transferFeeBps > 500 &&
+      !isVerifiedMajor
+    ) {
       checks.push({
         id: "t22_tax",
         label: "Token-2022 Transfer Tax",
@@ -387,7 +423,12 @@ export function evaluateTokenSafety(input: TokenAuditInput): TokenAuditVerdict {
       });
       penalty += 40;
       hardFail = true;
-    } else if (input.transferFeeBps !== null && input.transferFeeBps !== undefined && input.transferFeeBps > 0 && !isVerifiedMajor) {
+    } else if (
+      input.transferFeeBps !== null &&
+      input.transferFeeBps !== undefined &&
+      input.transferFeeBps > 0 &&
+      !isVerifiedMajor
+    ) {
       checks.push({
         id: "t22_tax",
         label: "Token-2022 Transfer Tax",
@@ -428,7 +469,7 @@ export function evaluateTokenSafety(input: TokenAuditInput): TokenAuditVerdict {
       status: "UNKNOWN",
       detail: "Holder distribution n/a",
     });
-  } else if (input.top10HolderPct > 65 && !isVerifiedMajor) {
+  } else if (input.top10HolderPct > 65 && !isVerifiedMajor && !isRwaXStock) {
     checks.push({
       id: "holders",
       label: "Top-10 Whale Concentration",
@@ -580,20 +621,36 @@ export function evaluateTokenSafety(input: TokenAuditInput): TokenAuditVerdict {
     }
   }
 
-  const score = Math.max(0, Math.min(100, 100 - penalty));
+  const labels = (status: SafetyCheckItem["status"]) => checks.filter((c) => c.status === status).map((c) => c.label);
+  // A check that could not run is not a check that passed
+  const unverified = checks
+    .filter((c) => c.status === "UNKNOWN" && ["liquidity", "authorities", "holders"].includes(c.id))
+    .map((c) => c.label);
+
+  // 77 is the top of the CAUTION range
+  const score = Math.max(0, Math.min(unverified.length > 0 ? 77 : 100, 100 - penalty));
+
   let verdict: RiskLevel = "SAFE";
   if (hardFail || score < 50) {
     verdict = "DANGER";
-  } else if (score < 78) {
+  } else if (score < 78 || unverified.length > 0 || isRwaXStock) {
     verdict = "CAUTION";
   }
 
-  const summary =
-    verdict === "SAFE"
-      ? `${input.symbol} clears RPC authority, Token-2022, OHLCV volatility, and non-LP whale checks.`
-      : verdict === "CAUTION"
-        ? `${input.symbol} has moderate risk flags—inspect liquidity, volatility, and holder checks before signing.`
-        : `High risk detected on ${input.symbol}—do not buy or accept blindly.`;
+  const watch = labels("WARN");
+  let summary: string;
+  if (verdict === "DANGER") {
+    const failed = labels("FAIL");
+    summary = `High risk: do not buy or accept ${input.symbol} blindly. Problems: ${(failed.length ? failed : watch).join(", ")}.`;
+  } else if (unverified.length > 0) {
+    summary = `Could not verify ${unverified.join(", ")} for ${input.symbol}. Treat it as unproven.`;
+  } else if (isRwaXStock) {
+    summary = `${input.symbol} is an issuer-controlled stock token. The issuer can mint, freeze or move it.`;
+  } else {
+    summary =
+      `${input.symbol} passed ${labels("PASS").length} of ${checks.length} checks.` +
+      (watch.length > 0 ? ` Watch: ${watch.join(", ")}.` : "");
+  }
 
   return {
     mint: input.mint,

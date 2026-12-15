@@ -7,15 +7,13 @@ import { AccountUiButtons } from './account-ui-buttons'
 import { AccountUiBalance } from '@/components/account/account-ui-balance'
 import { AccountUiTokenAccounts } from '@/components/account/account-ui-token-accounts'
 import { CoinGeckoAttribution } from '@/components/coingecko-attribution'
-import { fetchWalletOverview, WalletOverviewResponse } from '@/lib/sokopay-api'
+import { fetchWalletOverview, SAMPLE_PUBLIC_WALLET, WalletOverviewResponse } from '@/lib/sokopay-api'
 import { toBase58Str, toPubkey } from '@/lib/pubkey'
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useGetBalanceInvalidate } from '@/components/account/use-get-balance'
 import { useGetTokenAccountsInvalidate } from '@/components/account/use-get-token-accounts'
 import { WalletUiButtonConnect } from '@/components/solana/wallet-ui-button-connect'
-
-const SAMPLE_MAINNET_WALLET = '7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU'
 
 function fmtSignedUsd(v: number | null | undefined): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return 'n/a'
@@ -37,7 +35,7 @@ export function AccountFeature() {
 
   const walletBase58 = toBase58Str(account?.address)
   const walletPubkey = useMemo(() => (walletBase58 ? toPubkey(walletBase58) : undefined), [walletBase58])
-  const queryAddress = previewMainnet ? SAMPLE_MAINNET_WALLET : walletBase58
+  const queryAddress = previewMainnet ? SAMPLE_PUBLIC_WALLET : walletBase58
 
   const invalidateBalance = useGetBalanceInvalidate({ address: walletPubkey as never })
   const invalidateTokenAccounts = useGetTokenAccountsInvalidate({ address: walletPubkey as never })
@@ -99,15 +97,10 @@ export function AccountFeature() {
             <View style={styles.cgCard}>
               <View style={styles.cgHeaderRow}>
                 <Text style={styles.cgTitle}>
-                  {previewMainnet ? 'COINGECKO MAINNET PORTFOLIO PREVIEW' : 'COINGECKO PORTFOLIO & PNL (KES / USD)'}
+                  {previewMainnet ? 'SAMPLE WALLET (NOT YOURS), MAINNET' : 'COINGECKO PORTFOLIO & PNL (KES / USD)'}
                 </Text>
-                <Pressable
-                  style={styles.toggleBtn}
-                  onPress={() => setPreviewMainnet((v) => !v)}
-                >
-                  <Text style={styles.toggleBtnText}>
-                    {previewMainnet ? 'My Wallet' : 'Preview Mainnet PnL'}
-                  </Text>
+                <Pressable style={styles.toggleBtn} onPress={() => setPreviewMainnet((v) => !v)}>
+                  <Text style={styles.toggleBtnText}>{previewMainnet ? 'My Wallet' : 'Preview Mainnet PnL'}</Text>
                 </Pressable>
               </View>
 

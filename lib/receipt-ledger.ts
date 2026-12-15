@@ -13,8 +13,9 @@ export interface SokoReceipt {
   amountSol: number | null
   tokenSymbol: string
   tokenMint: string
-  verdict: RiskLevel
-  score: number
+  /** Null when no safety check ran, as with payments */
+  verdict: RiskLevel | null
+  score: number | null
   recipient?: string
   label?: string
   memo: string
@@ -55,8 +56,11 @@ export function summarizeReceipts(receipts: SokoReceipt[]): {
 } {
   let paymentCount = 0
   let totalKesSettled = 0
+  // One phone can be both shop and customer in a demo. The same transaction counts once.
+  const counted = new Set<string>()
   for (const r of receipts) {
-    if (r.kind === 'payment') {
+    if (r.kind === 'payment' && !counted.has(r.signature)) {
+      counted.add(r.signature)
       paymentCount += 1
       if (r.fiatCode === 'KES' && r.amountFiat) {
         totalKesSettled += r.amountFiat

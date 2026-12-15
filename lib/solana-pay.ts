@@ -27,6 +27,10 @@ export interface ParsedSokoQr {
   kind: 'solana_pay' | 'token_mint' | 'invalid'
   recipient?: string
   mint?: string
+  /** The token a Solana Pay bill is priced in. Missing means native SOL. */
+  splToken?: string
+  /** Set on SokoPay test bills, so they can't be paid with real money */
+  cluster?: 'devnet'
   reference?: string
   amount?: number
   amountUsdc?: number
@@ -61,6 +65,7 @@ export function buildSokoPayQrUri(params: {
   note?: string
   splToken?: string
   reference?: string
+  isDevnet?: boolean
 }): string {
   const qs = new URLSearchParams()
   if (params.splToken && params.amountUsdc !== undefined && params.amountUsdc > 0) {
@@ -69,6 +74,7 @@ export function buildSokoPayQrUri(params: {
   } else if (params.amountSol !== undefined && params.amountSol > 0) {
     qs.set('amount', params.amountSol.toFixed(6))
   }
+  if (params.isDevnet) qs.set('cluster', 'devnet')
   if (params.reference && BASE58_RE.test(params.reference)) {
     qs.set('reference', params.reference)
   }
@@ -149,6 +155,9 @@ export function parseScannedPayload(rawInput: string): ParsedSokoQr {
 
     const splTokenParam = qs.get('spl-token') || qs.get('token') || undefined
     const validSplToken = splTokenParam && BASE58_RE.test(splTokenParam) ? splTokenParam : undefined
+    // A broken token or amount must never be read as a SOL bill, or as a bill with no amount
+    if (splTokenParam && !validSplToken) return { kind: 'invalid', raw }
+    if (qs.has('amount') && !(Number.isFinite(rawAmount) && rawAmount > 0)) return { kind: 'invalid', raw }
     const refParam = qs.get('reference') || undefined
     const validRef = refParam && BASE58_RE.test(refParam) ? refParam : undefined
     const validAmt = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : undefined
@@ -157,12 +166,14 @@ export function parseScannedPayload(rawInput: string): ParsedSokoQr {
       kind: 'solana_pay',
       recipient,
       mint: validSplToken || MAINNET_USDC_MINT,
+      splToken: validSplToken,
+      cluster: qs.get('cluster') === 'devnet' ? 'devnet' : undefined,
       reference: validRef,
       amount: validAmt,
       amountUsdc: validSplToken ? validAmt : undefined,
       amountSol: !validSplToken ? validAmt : undefined,
       amountFiat: parsedFiatAmt,
-      fiatCode: parsedFiat || 'KES',
+      fiatCode: parsedFiat,
       label: qs.get('label') || 'SokoPay Merchant',
       memo,
       extractedFromShare: uri.length < raw.length,
@@ -214,16 +225,29 @@ export function createMemoInstruction(memoText: string, signer: PublicKey): Tran
   })
 }
 
+/** Waits for confirmation, and throws if the transaction landed but failed. */
+export async function confirmOrThrow(
+  connection: Connection,
+  signature: string,
+  latestBlockhash: { blockhash: string; lastValidBlockHeight: number },
+): Promise<void> {
+  const { value } = await connection.confirmTransaction({ signature, ...latestBlockhash }, 'confirmed')
+  if (value.err) {
+    throw new Error('The transaction failed on Solana, so nothing was paid. Only the network fee was charged.')
+  }
+}
+
 /**
- * Ensures a fresh Devnet wallet (e.g. Solana Mobile Fake Wallet with 0 SOL) has gas before signing.
+ * Makes sure a Devnet wallet (e.g. a new Fake Wallet with 0 SOL) holds enough test SOL, with an airdrop if not.
  */
 export async function ensureDevnetGas(
   connection: Connection,
   payer: PublicKey,
   isDevnet: boolean,
+  minLamports = 10_000_000,
 ): Promise<{ ok: boolean; lamports: number; airdropped: boolean; faucetRateLimited: boolean }> {
   const lamports = await connection.getBalance(payer, 'confirmed')
-  if (!isDevnet || lamports >= 10_000_000) {
+  if (!isDevnet || lamports >= minLamports) {
     return { ok: true, lamports, airdropped: false, faucetRateLimited: false }
   }
   try {
@@ -231,7 +255,7 @@ export async function ensureDevnetGas(
     const latest = await connection.getLatestBlockhash('confirmed')
     await connection.confirmTransaction({ signature: sig, ...latest }, 'confirmed')
     const after = await connection.getBalance(payer, 'confirmed')
-    return { ok: after >= 5_000_000, lamports: after, airdropped: true, faucetRateLimited: false }
+    return { ok: after >= minLamports, lamports: after, airdropped: true, faucetRateLimited: false }
   } catch {
     return { ok: false, lamports, airdropped: false, faucetRateLimited: true }
   }
@@ -390,9 +414,7 @@ export async function buildOnchainAuditStampTransaction(params: {
     value: latestBlockhash,
   } = await params.connection.getLatestBlockhashAndContext()
 
-  const instructions: TransactionInstruction[] = [
-    createMemoInstruction(params.memoText.slice(0, 180), params.payer),
-  ]
+  const instructions: TransactionInstruction[] = [createMemoInstruction(params.memoText.slice(0, 180), params.payer)]
 
   const message = new TransactionMessage({
     payerKey: params.payer,
@@ -424,10 +446,7 @@ interface ParsedMintExtension {
  * 1) $SKR SPL token balance (SKRbvo6Gf7GondiT3BbTfuRDPqLWei4j2Qy2NPGZhW3)
  * 2) Seeker Genesis Token (Token-2022 TokenGroupMember matching GT22s89nU4iWFkNXj1Bw6uYhJJWDRPpShHt4Bk8f99Te)
  */
-export async function checkSeekerOnchainPerks(
-  connection: Connection,
-  owner: PublicKey,
-): Promise<SeekerOnchainStatus> {
+export async function checkSeekerOnchainPerks(connection: Connection, owner: PublicKey): Promise<SeekerOnchainStatus> {
   let skrBalance = 0
   let hasSeekerGenesisToken = false
 

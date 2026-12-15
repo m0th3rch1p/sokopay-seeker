@@ -1,8 +1,19 @@
+import type { CheckoutQuote } from './atomic-checkout'
+
 export const PROXY_BASE_URL = (
   process.env.EXPO_PUBLIC_SOKOPAY_PROXY_URL || 'https://sokopay-coingecko-proxy.binasta.workers.dev'
 ).replace(/\/+$/, '')
 
-export type FiatCode = 'KES' | 'USD' | 'NGN' | 'UGX' | 'TZS' | 'EUR' | 'GBP'
+/** Currencies CoinGecko quotes. TZS is not one of them. */
+export type FiatCode = 'KES' | 'USD' | 'NGN' | 'UGX' | 'EUR' | 'GBP'
+export const FIAT_CHOICES: FiatCode[] = ['KES', 'USD', 'NGN', 'UGX']
+
+export function isFiatCode(code: string | undefined): code is FiatCode {
+  return ['KES', 'USD', 'NGN', 'UGX', 'EUR', 'GBP'].includes(code ?? '')
+}
+
+/** A busy public wallet, used only to preview routing. Always label it as a sample. */
+export const SAMPLE_PUBLIC_WALLET = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM'
 export type RiskLevel = 'SAFE' | 'CAUTION' | 'DANGER'
 
 export interface AttributionMeta {
@@ -76,6 +87,8 @@ export interface PaymentRouteCandidate {
   mint: string
   symbol: string
   name: string
+  decimals: number | null
+  priceUsd: number | null
   balance: number
   valueUsd: number
   valueFiat: number
@@ -182,8 +195,8 @@ async function getJson<T>(path: string): Promise<T> {
     headers: { Accept: 'application/json' },
   })
   if (!res.ok) {
-    const body = await res.text().catch(() => '')
-    throw new Error(`Proxy error ${res.status}: ${body || res.statusText}`)
+    const body = (await res.json().catch(() => null)) as { error?: string } | null
+    throw new Error(body?.error || `SokoPay service error (${res.status}). Try again.`)
   }
   return (await res.json()) as T
 }
@@ -222,31 +235,20 @@ export function fetchDiscoverTokens(fiat: FiatCode = 'KES'): Promise<DiscoverRes
   return getJson<DiscoverResponse>(`/v1/discover?fiat=${encodeURIComponent(fiat.toLowerCase())}`)
 }
 
-export interface SwapToMerchantResponse {
+/** Prices a one-approval checkout: how much of a token to sell so the merchant gets the full bill in USDC. */
+export function fetchCheckoutQuote(params: {
   inputMint: string
-  outputMint: string
-  inAmount: string
-  outAmount: string
-  outUsdc: number
-  priceImpactPct: number | null
-  transaction: string | null
-  requestId: string | null
-  source: string
-  attribution: AttributionMeta
-  timestamp: string
-}
-
-export function fetchSwapToMerchantRoute(params: {
-  inputMint: string
-  amountRaw: string
-  taker?: string
-}): Promise<SwapToMerchantResponse> {
+  billRaw: bigint
+  taker: string
+  maxAccounts: number
+}): Promise<CheckoutQuote> {
   const qs = new URLSearchParams({
     inputMint: params.inputMint,
-    amountRaw: params.amountRaw,
+    billRaw: params.billRaw.toString(),
+    taker: params.taker,
+    maxAccounts: String(params.maxAccounts),
   })
-  if (params.taker) qs.set('taker', params.taker)
-  return getJson<SwapToMerchantResponse>(`/v1/swap-to-merchant?${qs.toString()}`)
+  return getJson<CheckoutQuote>(`/v1/checkout-quote?${qs.toString()}`)
 }
 
 export function fetchWalletOverview(address: string, fiat: FiatCode = 'KES'): Promise<WalletOverviewResponse> {

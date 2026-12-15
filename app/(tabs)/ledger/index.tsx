@@ -48,7 +48,7 @@ export default function LedgerAndDiscoverScreen() {
       <ScrollView contentContainerStyle={styles.scroll}>
         <View style={styles.headerRow}>
           <Text style={styles.title}>Offline Ledger &amp; Market</Text>
-          <CoinGeckoAttribution compact mode={discover?.mode || 'analyst_live'} />
+          <CoinGeckoAttribution compact mode={discover?.mode} />
         </View>
         <Text style={styles.sub}>
           On-device verifiable Solana Memo receipts (persisted offline) + live CoinGecko Solana pools in KES.
@@ -66,21 +66,13 @@ export default function LedgerAndDiscoverScreen() {
         </View>
 
         <View style={styles.segRow}>
-          <Pressable
-            style={[styles.segBtn, tab === 'receipts' && styles.segActive]}
-            onPress={() => setTab('receipts')}
-          >
+          <Pressable style={[styles.segBtn, tab === 'receipts' && styles.segActive]} onPress={() => setTab('receipts')}>
             <Text style={[styles.segText, tab === 'receipts' && styles.segTextActive]}>
               My Receipts ({receipts.length})
             </Text>
           </Pressable>
-          <Pressable
-            style={[styles.segBtn, tab === 'market' && styles.segActive]}
-            onPress={() => setTab('market')}
-          >
-            <Text style={[styles.segText, tab === 'market' && styles.segTextActive]}>
-              Live Solana Pools (KES)
-            </Text>
+          <Pressable style={[styles.segBtn, tab === 'market' && styles.segActive]} onPress={() => setTab('market')}>
+            <Text style={[styles.segText, tab === 'market' && styles.segTextActive]}>Live Solana Pools (KES)</Text>
           </Pressable>
         </View>
 
@@ -89,8 +81,8 @@ export default function LedgerAndDiscoverScreen() {
             <View style={styles.emptyCard}>
               <Text style={styles.emptyTitle}>No On-Chain Receipts Yet</Text>
               <Text style={styles.emptySub}>
-                Scan a token or tap &quot;Demo KES 2,500 Merchant QR&quot; in the Scan &amp; Pay tab and sign via Mobile
-                Wallet Adapter to record your first verifiable Solana Memo receipt.
+                Scan a token or tap &quot;Demo KES 250 bill&quot; in the Scan &amp; Pay tab and sign via Mobile Wallet
+                Adapter to record your first verifiable Solana Memo receipt.
               </Text>
               <Pressable style={styles.ctaBtn} onPress={() => router.push('/(tabs)/scan')}>
                 <Text style={styles.ctaText}>Open Scan &amp; Pay →</Text>
@@ -106,19 +98,21 @@ export default function LedgerAndDiscoverScreen() {
                 >
                   <View style={styles.itemTop}>
                     <Text style={styles.itemTitle}>
-                      {r.kind === 'payment' ? `[PAY] ${r.label || 'SokoPay Payment'}` : `[AUDIT] ${r.tokenSymbol} Safety Stamp`}
+                      {r.kind === 'payment'
+                        ? `[PAY] ${r.label || 'SokoPay Payment'}`
+                        : `[AUDIT] ${r.tokenSymbol} Safety Stamp`}
                     </Text>
                     <Text
                       style={[
                         styles.verdictPill,
-                        r.verdict === 'SAFE'
+                        r.kind === 'payment' || r.verdict === 'SAFE'
                           ? styles.pillSafe
                           : r.verdict === 'CAUTION'
                             ? styles.pillCaution
                             : styles.pillDanger,
                       ]}
                     >
-                      {r.verdict} {r.score}
+                      {r.kind === 'payment' ? 'PAID' : `${r.verdict ?? 'NOT CHECKED'} ${r.score ?? ''}`}
                     </Text>
                   </View>
                   <Text style={styles.itemMeta}>
